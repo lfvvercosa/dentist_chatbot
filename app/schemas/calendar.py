@@ -1,8 +1,12 @@
-"""Concrete calendar intervals, separate from a patient's date/time preferences."""
+"""Concrete calendar intervals and event records, separate from patient preferences."""
 
 from datetime import UTC, datetime
+from typing import Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.core.clinic_config import Slug
 
 
 class TimeInterval(BaseModel):
@@ -31,3 +35,16 @@ class TimeInterval(BaseModel):
     def overlaps(self, other: "TimeInterval") -> bool:
         """Intervals that only touch at an endpoint do not overlap."""
         return self.start < other.end and other.start < self.end
+
+
+class CalendarEvent(BaseModel):
+    """An immutable provider record; workflow verification must compare its exact details."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_id: str = Field(strict=True, min_length=1)
+    operation_id: UUID
+    service_id: Slug
+    dentist_id: Slug
+    interval: TimeInterval
+    status: Literal["active", "cancelled"]
