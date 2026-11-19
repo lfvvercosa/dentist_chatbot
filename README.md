@@ -165,10 +165,48 @@ starting at 10:00. Returned intervals may overlap each other; they are not merge
 empty mock calendar is explicitly registered with an empty list; an unmapped dentist or failed
 read raises CalendarError instead of returning an empty result.
 
-The mock copies its seed data and performs no writes. An empty result establishes only that
-the mock has no busy intervals in that query window; clinic hours, service duration, future
+This read-only demo copies its seed data and performs no writes. An empty result establishes
+only that the mock has no busy intervals in that query window; clinic hours, service duration, future
 times, and slot spacing are applied by the slot calculator described below. Chat,
 Google integration, confirmation, and booking are not exercised by this demo.
+
+## Offline mock creation/read-back demo
+
+```bash
+uv run python -m scripts.try_mock_booking
+```
+
+Step 5.1 adds standalone mock calendar operations. This demo builds one fictional exact slot,
+generates an operation UUID, creates an event, reads it back using that UUID, compares its
+details, and repeats creation with the same reference. It requires no credentials or network.
+With the current configuration it creates a 09:00–09:30 initial consultation for Dr. Ana Souza
+on fixed 2026-11-19 in America/Sao_Paulo (12:00–12:30 UTC). Relevant output:
+
+```text
+Busy intervals before creation: 0
+Read-back matches requested details: True
+Repeated creation returns the same event: True
+Busy intervals after repeat: 1
+```
+
+`CalendarService.create_event(*, operation_id, slot)` returns an immutable CalendarEvent with
+event/operation IDs, service, dentist, exact UTC interval, and active/cancelled status. The mock
+creates active events. Repeating an operation with identical details returns the stored event;
+reusing it with a different service, dentist, start, or end raises CalendarError without changing
+the original. Mock event IDs are derived from the operation UUID. The operation reference is
+supplied by backend code before writing; it is separate from the proposal ID used for consent.
+
+`get_event(*, dentist_id, operation_id)` retrieves that event on the requested calendar or
+returns None after a successful missing lookup. Unknown calendars and failed reads raise
+CalendarError. The existing unavailable_dentists switch applies to busy/event reads, not writes.
+Active created events join seeded busy intervals, so later availability searches exclude them.
+Events and repeat protection disappear when the mock instance is replaced.
+
+Chat still stops at ready_to_book and never calls these creation/retrieval methods. The demo's
+comparison is not a guarded chat booking path. Approval enforcement, slot revalidation/recheck,
+serialization, overlap protection across operations, write-failure/unknown-result handling, and
+workflow verification remain later slices, before Google integration. Calendar creation itself
+does not enforce clinic rules or availability.
 
 ## Offline slot calculation demo
 
@@ -201,7 +239,7 @@ returns [], while a failed required calendar read raises CalendarError without p
 Time calculations use UTC instants and the configured clinic timezone for local preferences.
 The returned AppointmentSlot values carry service ID, dentist ID, and an exact TimeInterval.
 Chat uses the same calculator, then resolves selections and records approval of exact saved
-summaries. Calendar writes remain later work.
+summaries. Guarded calendar writes from chat remain later work.
 
 ## Setup
 

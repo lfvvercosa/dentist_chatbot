@@ -25,21 +25,24 @@ proposal recorded in `c2708cc`; that proposal did not add any application functi
   preference resolution without changing behavior. Step 4.1 adds selection against saved offers
   and exact summaries. Step 4.2 binds confirmation to an immutable summary revision, handles
   refusal/abandonment, and introduces awaiting_confirmation/ready_to_book without writes.
-  The latest verification passed 531 offline tests and Ruff checks, plus an eleven-turn
-  scripted HTTP demonstration.
+  Step 5.1 adds standalone mock creation/read-back with stable operation UUIDs, immutable
+  event records, repeat protection, and created-event visibility in busy reads. Chat remains
+  read-only. Latest verification: 553 offline tests, Ruff checks, and the offline creation demo.
+  Step 4.2 also passed an eleven-turn scripted HTTP demonstration.
 - **Implemented preference collection:** service/dentist/date/time extraction, validation,
   completeness assessment, and backend missing-detail questions. Ambiguous clear proposals
   preserve model-generated clarifications; real-model interpretation accuracy remains unproven.
-- **Partial:** CalendarService has a read contract and working in-memory mock; AvailabilityService
-  calculates exact slots using clinic rules/preferences and busy reads. Chat now shows/stores
+- **Partial:** CalendarService has busy/create/retrieve contracts and a working in-memory mock;
+  AvailabilityService calculates exact slots using clinic rules/preferences and busy reads. Chat shows/stores
   checked mock options with distinct no-slot/search-error/read-error replies and can retain one
-  exact selected option. Calendar write/verification operations remain to be implemented.
-- **Not started:** calendar booking writes,
-  verification, duplicate protection, Google Calendar integration, and V2 release validation.
-- **Next small implementation step:** mock create/read-back operations with a stable operation
-  reference, then guarded chat booking with recheck, verification, retry/duplicate protection,
-  and uncertain-result handling in separate slices. The public API remains unchanged. Current
-  approval records intent only; no calendar write path exists.
+  exact selected option. Standalone mock writes/read-back work; workflow booking/verification
+  and concurrency guarantees remain to be implemented.
+- **Not started:** guarded chat booking, workflow verification/recovery, concurrency protection,
+  Google Calendar integration, and V2 release validation.
+- **Next small implementation step:** model definite write failure versus creation with a lost
+  response in the mock, before wiring guarded chat booking with recheck, verification,
+  retry/duplicate protection, and uncertain-result handling in separate slices. The public API
+  remains unchanged. Current approval records intent only; no chat calendar write path exists.
 
 V1 remains the completed release tagged `v1.0` at `50cc705`, with package/API versions
 `1.0.0` and 64 release tests. Committing V2 work does not complete or release V2.
@@ -698,7 +701,7 @@ choice, and escalation: eight stub SDK calls and two mock reads, with no network
 Real-model interpretation accuracy remains unmeasured. Confirmation/refusal/abandonment tied
 to the exact summary is the next implementation step, before guarded mock booking.
 
-### Current implementation: step 4.2 — 2026-11-19
+### Foundation: step 4.2 — 2026-11-19
 
 Selected summaries now ask for explicit approval and enter awaiting_confirmation, replacing the
 slot_selected stage. ConversationState adds booking_proposal: an immutable BookingProposal
@@ -749,6 +752,46 @@ An eleven-turn scripted SDK → real adapter → workflow → mock → /chat dem
 offer, selection-plus-consent, FAQ, approval/repetition, correction, re-selection, stale consent,
 refusal, another request, and abandonment: eleven stub SDK calls, three mock reads, no network
 calls or calendar writes. Live confirmation interpretation remains unmeasured.
+
+### Current implementation: step 5.1 — 2026-11-19
+
+CalendarService now also exposes create_event(*, operation_id: UUID, slot: AppointmentSlot)
+and get_event(*, dentist_id: str, operation_id: UUID). Creation returns an immutable
+CalendarEvent with event ID, operation UUID, service/dentist IDs, exact UTC TimeInterval,
+and explicit active/cancelled status. The mock only creates active events; there is no
+cancellation method. These are internal Python contracts; the public chat API is unchanged.
+
+The caller supplies one operation UUID before writing and retains it for retries. This
+identifies a creation operation, separately from the BookingProposal UUID identifying an
+approved summary. For now the offline demo owns the reference; conversation state does not
+yet track write operations. Retrieval uses the reference known before creation, so a future
+caller can look up an event without having received its creation response or event ID.
+
+MockCalendarService stores events by operation UUID, deriving mock event IDs from that UUID.
+The same operation with identical service, dentist, and interval returns the existing event.
+Different details, including another registered dentist, raise CalendarError without changing
+the original. Created active events contribute to sorted/clipped busy reads alongside copied
+seeds, and subsequent AvailabilityService searches exclude their overlaps. Each mock instance
+owns its in-memory events; replacement/restart loses them and their repeat protection.
+
+Event retrieval returns None only after a successful lookup without an event on the requested
+calendar. Unknown calendars and configured read failures raise CalendarError, including before
+creation and after a successful write. unavailable_dentists remains a read-only failure switch,
+now applying to both busy and event reads. Definite write failure and created-but-response-lost
+simulation remain the next slice; no workflow reconciliation is implemented here.
+
+uv run python -m scripts.try_mock_booking demonstrates exact fictional creation, read-back
+comparison, repeat creation, and one resulting busy interval. The demo compares operation,
+event ID, service, dentist, interval, and active status. It does not authorize chat booking.
+The calendar layer does not enforce patient confirmation, clinic rules, future starts, or
+overlap exclusion for different operations. Those belong to the guarded workflow, along with
+conversation/dentist serialization and unknown-result recovery before chat writes are enabled.
+
+Verification: 553 offline tests, Ruff lint/format, whitespace checks, and the standalone demo
+passed. New tests cover event validation/immutability, exact read-back, equivalent timezone
+offsets, repeat protection, conflicting operation reuse, dentist isolation, busy clipping and
+adjacency, read failures versus missing events, instance lifetime, and availability after
+creation. Chat still ends at ready_to_book; no live model/Google calls or chat writes were made.
 
 ## Scheduling journey
 
@@ -880,8 +923,10 @@ step, explain its request/data flow, verify it, and stop for review.
    Implementation of this read/offer milestone is complete; live-model evaluation remains pending.
 4. **Steps 4.1–4.2 implemented:** selection, exact summary, bound confirmation, refusal, and draft
    abandonment, without writes. ready_to_book records approval only; it is not a booking result.
-5. Add guarded mock booking, recheck, read-back verification, repeat protection, and unknown-result
-   handling. Introduce these in separate reviewable slices before enabling Google writes.
+5. **Step 5.1 implemented:** standalone mock creation/retrieval, operation repeat protection,
+   and created-event busy visibility. Next model definite/uncertain write failures, then add
+   guarded chat booking, recheck, verification, concurrency guards, and unknown-result handling
+   in separate reviewable slices before enabling Google writes.
 6. Add Google test-calendar authorization and read-only availability, then enable the same
    confirmed/verified write path and run opt-in integration checks.
 7. Record fictional end-to-end evaluations, decisions, limitations, and setup; verify a clean
@@ -1097,3 +1142,14 @@ application validation rules.
 - Next for review: mock creation/read-back operations with stable references, then guarded
   recheck/create/verification and retry/unknown-result handling in separate slices. Sequential
   confirmation alone does not complete V2 or enable Google access or booking writes.
+
+### Step 5.1 — 2026-11-19
+
+- Added immutable CalendarEvent records and CalendarService mock creation/retrieval by stable
+  caller-owned operation UUID. Same-operation retries return the existing event; conflicting
+  details are rejected without changing it. Created active events appear in busy reads.
+- Added an offline creation/read-back/repeat demo and event/availability tests. Updated
+  README and CLAUDE.md. Chat remains at ready_to_book without writes or operation tracking.
+- Verified 553 offline tests, Ruff lint/format, whitespace checks, and the demo, with no live
+  model/Google calls. Implementation/tests/demo committed in `1688420` after review; no push.
+- Next for review: definite versus uncertain mock write failures before guarded chat booking.
