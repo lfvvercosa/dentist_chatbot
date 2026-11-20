@@ -8,7 +8,12 @@ from pydantic import ValidationError
 
 from app.core.clinic_config import TimeRange, Weekday
 from app.core.scheduling_config import SchedulingConfig, load_scheduling_config
-from app.schemas.appointment import DatePreference, DentistPreference, TimePreference
+from app.schemas.appointment import (
+    AppointmentSlot,
+    DatePreference,
+    DentistPreference,
+    TimePreference,
+)
 from app.schemas.calendar import TimeInterval
 from app.services.availability import AvailabilityService, SlotSearchError
 from app.services.calendar import CalendarError, MockCalendarService
@@ -424,3 +429,33 @@ def test_offset_bearing_opening_times_are_not_silently_reinterpreted(
     with pytest.raises(SlotSearchError, match="without offsets"):
         service.find_slots(**search)
     assert calendar.calls == []
+
+
+def test_exact_recheck_retains_second_dst_instant_even_with_one_offer_limit(
+    make_availability, clinic_config, settings
+):
+    zone = ZoneInfo("America/New_York")
+    clinic = clinic_config.model_copy(
+        update={
+            "timezone": str(zone),
+            "opening_hours": {Weekday.SUNDAY: TimeRange(open="00:00", close="04:00")},
+        }
+    )
+    availability, calendar = make_availability(
+        clinic=clinic, config=settings.model_copy(update={"max_results": 1})
+    )
+    choices = {
+        "dentist": DentistPreference(kind="specific", dentist_id="ana"),
+        "dates": DatePreference(start_date="2026-11-01", end_date="2026-11-01"),
+        "time_preference": preference("window", "01:30", "01:30"),
+        "now": datetime(2026, 10, 31, 9, tzinfo=zone),
+    }
+    selected = AppointmentSlot(
+        service_id="cleaning",
+        dentist_id="ana",
+        interval=TimeInterval(start="2026-11-01T06:30:00Z", end="2026-11-01T07:15:00Z"),
+    )
+    assert selected not in availability.find_slots(service_id="cleaning", **choices)
+    calendar.calls.clear()
+    assert availability.is_slot_available(selected, **choices)
+    assert calendar.calls == [("ana", selected.interval)]

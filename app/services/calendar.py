@@ -103,7 +103,7 @@ class MockCalendarService(CalendarService):
         busy = [*self._busy[dentist_id]]
         busy.extend(
             event.interval
-            for event in self._events.values()
+            for event in tuple(self._events.values())
             if event.dentist_id == dentist_id and event.status == "active"
         )
         intervals = [

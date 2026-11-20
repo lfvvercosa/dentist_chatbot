@@ -48,6 +48,72 @@ class AvailabilityService:
         appointment starts; the full elapsed duration must fit within clinic opening hours.
         The caller supplies its one captured request clock. No draft or calendar is changed.
         """
+        candidates, dentist_ids = self._validated_candidates(
+            service_id=service_id,
+            dentist=dentist,
+            dates=dates,
+            time_preference=time_preference,
+            now=now,
+        )
+        if not candidates:
+            return []
+        window = TimeInterval(start=candidates[0].start, end=max(item.end for item in candidates))
+        # Read every eligible dentist first, so failures cannot yield partial offers.
+        busy = {
+            dentist_id: self._calendar.get_busy_intervals(dentist_id, window)
+            for dentist_id in dentist_ids
+        }
+        slots = []
+        for candidate in candidates:
+            for dentist_id in dentist_ids:
+                if not any(candidate.overlaps(blocked) for blocked in busy[dentist_id]):
+                    slots.append(
+                        AppointmentSlot(
+                            service_id=service_id, dentist_id=dentist_id, interval=candidate
+                        )
+                    )
+                    if len(slots) == self._settings.max_results:
+                        return slots
+        return slots
+
+    def is_slot_available(
+        self,
+        slot: AppointmentSlot,
+        *,
+        dentist: DentistPreference,
+        dates: DatePreference,
+        time_preference: TimePreference,
+        now: datetime,
+    ) -> bool:
+        """Revalidate one exact saved slot, then read only its dentist/interval for overlap.
+
+        Raise SlotSearchError before I/O if the exact slot no longer satisfies clinic rules,
+        preferences, duration, or the clock. Offer result limits do not truncate validation.
+        False means a successful busy read found an overlap; CalendarError remains an error.
+        A caller must guard the entire recheck/create sequence against competing writers.
+        """
+        candidates, dentist_ids = self._validated_candidates(
+            service_id=slot.service_id,
+            dentist=dentist,
+            dates=dates,
+            time_preference=time_preference,
+            now=now,
+        )
+        if slot.dentist_id not in dentist_ids or slot.interval not in candidates:
+            raise SlotSearchError("the selected slot no longer matches scheduling rules")
+        busy = self._calendar.get_busy_intervals(slot.dentist_id, slot.interval)
+        return not any(slot.interval.overlaps(interval) for interval in busy)
+
+    def _validated_candidates(
+        self,
+        *,
+        service_id: str,
+        dentist: DentistPreference,
+        dates: DatePreference,
+        time_preference: TimePreference,
+        now: datetime,
+    ) -> tuple[list[TimeInterval], list[str]]:
+        """Share search/booking validation without applying the offer result limit."""
         if now.utcoffset() is None:
             raise SlotSearchError("slot search requires a timezone-aware clock")
         today = now.astimezone(self._timezone).date()
@@ -81,26 +147,7 @@ class AvailabilityService:
         candidates = self._candidate_intervals(
             dates, time_preference, service.duration_minutes, now
         )
-        if not candidates:
-            return []
-        window = TimeInterval(start=candidates[0].start, end=max(item.end for item in candidates))
-        # Read every eligible dentist first, so failures cannot yield partial offers.
-        busy = {
-            dentist_id: self._calendar.get_busy_intervals(dentist_id, window)
-            for dentist_id in dentist_ids
-        }
-        slots = []
-        for candidate in candidates:
-            for dentist_id in dentist_ids:
-                if not any(candidate.overlaps(blocked) for blocked in busy[dentist_id]):
-                    slots.append(
-                        AppointmentSlot(
-                            service_id=service_id, dentist_id=dentist_id, interval=candidate
-                        )
-                    )
-                    if len(slots) == self._settings.max_results:
-                        return slots
-        return slots
+        return candidates, dentist_ids
 
     def _candidate_intervals(
         self,
