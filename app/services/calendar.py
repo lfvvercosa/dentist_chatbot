@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Collection, Mapping, Sequence
+from typing import Literal
 from uuid import UUID
 
 from app.schemas.appointment import AppointmentSlot
@@ -10,6 +11,14 @@ from app.schemas.calendar import CalendarEvent, TimeInterval
 
 class CalendarError(Exception):
     """A calendar operation failed; this never means an empty calendar or a missing event."""
+
+
+class CalendarWriteRejected(CalendarError):
+    """This call definitely made no new write; an event from an earlier call may still exist."""
+
+
+class CalendarWriteUnknown(CalendarError):
+    """Creation may have happened; reconcile the same operation before considering any retry."""
 
 
 class CalendarService(ABC):
@@ -31,9 +40,12 @@ class CalendarService(ABC):
         """Create an active event from a validated slot using a caller-owned stable UUID.
 
         The same operation and exact details return the existing event without another write.
-        Reusing the operation for different details raises CalendarError without changing it.
-        Unknown/unmapped dentists raise CalendarError. This method does not check availability
-        or clinic rules, and its response alone does not establish verified booking success.
+        Reusing the operation for different details or an unknown/unmapped dentist raises
+        CalendarWriteRejected without changing any event. A definite write failure raises
+        CalendarWriteRejected; an uncertain outcome raises CalendarWriteUnknown. Neither a
+        generic CalendarError nor a read failure proves that no event exists. This method
+        does not check availability or clinic rules, and its response alone does not establish
+        verified booking success.
         """
         ...
 
@@ -52,8 +64,10 @@ class MockCalendarService(CalendarService):
 
     Use an empty sequence to register a known empty calendar. Seed values must be validated
     TimeInterval objects. unavailable_dentists simulates busy/event read failures, not write
-    failures. Events and repeat protection live only for this instance's lifetime. Booking
-    serialization, overlap guards, and uncertain-write simulation belong to later slices.
+    failures. create_failures configures one-use failures by operation UUID: reject before
+    writing or response_lost after storing the event. Existing events are resolved before
+    injecting failures. Events and repeat protection live only for this instance's lifetime.
+    Booking serialization, overlap guards, and workflow recovery belong to later slices.
     """
 
     def __init__(
@@ -61,12 +75,19 @@ class MockCalendarService(CalendarService):
         calendars: Mapping[str, Sequence[TimeInterval]],
         *,
         unavailable_dentists: Collection[str] = (),
+        create_failures: Mapping[UUID, Literal["reject", "response_lost"]] | None = None,
     ):
         self._busy = {dentist_id: tuple(intervals) for dentist_id, intervals in calendars.items()}
         self._unavailable = frozenset(unavailable_dentists)
         if not self._unavailable.issubset(self._busy):
             raise ValueError("unavailable dentists must have registered mock calendars")
         self._events: dict[UUID, CalendarEvent] = {}
+        self._create_failures = dict(create_failures or {})
+        if any(
+            not isinstance(operation_id, UUID) or failure not in ("reject", "response_lost")
+            for operation_id, failure in self._create_failures.items()
+        ):
+            raise ValueError("create failures require UUID keys and reject/response_lost values")
 
     def _require_registered(self, dentist_id: str) -> None:
         if dentist_id not in self._busy:
@@ -93,7 +114,10 @@ class MockCalendarService(CalendarService):
         return sorted(intervals, key=lambda interval: (interval.start, interval.end))
 
     def create_event(self, *, operation_id: UUID, slot: AppointmentSlot) -> CalendarEvent:
-        self._require_registered(slot.dentist_id)
+        try:
+            self._require_registered(slot.dentist_id)
+        except CalendarError as exc:
+            raise CalendarWriteRejected(str(exc)) from exc
         existing = self._events.get(operation_id)
         if existing is not None:
             if (
@@ -101,10 +125,13 @@ class MockCalendarService(CalendarService):
                 or existing.dentist_id != slot.dentist_id
                 or existing.interval != slot.interval
             ):
-                raise CalendarError(
+                raise CalendarWriteRejected(
                     "Operation reference already belongs to different event details"
                 )
             return existing
+        failure = self._create_failures.pop(operation_id, None)
+        if failure == "reject":
+            raise CalendarWriteRejected("Calendar creation was rejected before writing")
         event = CalendarEvent(
             event_id=f"mock_{operation_id.hex}",
             operation_id=operation_id,
@@ -114,6 +141,8 @@ class MockCalendarService(CalendarService):
             status="active",
         )
         self._events[operation_id] = event
+        if failure == "response_lost":
+            raise CalendarWriteUnknown("Calendar creation outcome is unknown")
         return event
 
     def get_event(self, *, dentist_id: str, operation_id: UUID) -> CalendarEvent | None:
