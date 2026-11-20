@@ -26,8 +26,12 @@ proposal recorded in `c2708cc`; that proposal did not add any application functi
   and exact summaries. Step 4.2 binds confirmation to an immutable summary revision, handles
   refusal/abandonment, and introduces awaiting_confirmation/ready_to_book without writes.
   Step 5.1 adds standalone mock creation/read-back with stable operation UUIDs, immutable
-  event records, repeat protection, and created-event visibility in busy reads. Chat remains
-  read-only. Latest verification: 553 offline tests, Ruff checks, and the offline creation demo.
+  event records, repeat protection, and created-event visibility in busy reads. Step 5.2 adds
+  definite versus uncertain write errors and one-use mock failure simulation. Step 5.3 adds
+  immutable booking-operation records and reusable deterministic read-back verification.
+  Step 5.4 adds guarded standalone execution with exact revalidation/recheck, per-dentist
+  locks, remembered operations, and verification. Chat remains read-only. Latest verification:
+  644 offline tests, Ruff checks, and the offline guarded-booking demo.
   Step 4.2 also passed an eleven-turn scripted HTTP demonstration.
 - **Implemented preference collection:** service/dentist/date/time extraction, validation,
   completeness assessment, and backend missing-detail questions. Ambiguous clear proposals
@@ -35,14 +39,14 @@ proposal recorded in `c2708cc`; that proposal did not add any application functi
 - **Partial:** CalendarService has busy/create/retrieve contracts and a working in-memory mock;
   AvailabilityService calculates exact slots using clinic rules/preferences and busy reads. Chat shows/stores
   checked mock options with distinct no-slot/search-error/read-error replies and can retain one
-  exact selected option. Standalone mock writes/read-back work; workflow booking/verification
-  and concurrency guarantees remain to be implemented.
-- **Not started:** guarded chat booking, workflow verification/recovery, concurrency protection,
+  exact selected option. Standalone guarded booking/verification and dentist concurrency guards
+  work; conversation serialization, operation-state integration, and chat booking remain pending.
+- **Not started:** guarded chat booking, chat verification/recovery, full-turn serialization,
   Google Calendar integration, and V2 release validation.
-- **Next small implementation step:** model definite write failure versus creation with a lost
-  response in the mock, before wiring guarded chat booking with recheck, verification,
-  retry/duplicate protection, and uncertain-result handling in separate slices. The public API
-  remains unchanged. Current approval records intent only; no chat calendar write path exists.
+- **Next small implementation step:** serialize complete turns per conversation before adding
+  chat operation-state binding and guarded booking/recovery routing in separate slices. The
+  public API remains unchanged. Current chat approval records intent only; no chat calendar
+  write path exists. Standalone operations are keyed by proposal, not by conversation.
 
 V1 remains the completed release tagged `v1.0` at `50cc705`, with package/API versions
 `1.0.0` and 64 release tests. Committing V2 work does not complete or release V2.
@@ -753,7 +757,7 @@ offer, selection-plus-consent, FAQ, approval/repetition, correction, re-selectio
 refusal, another request, and abandonment: eleven stub SDK calls, three mock reads, no network
 calls or calendar writes. Live confirmation interpretation remains unmeasured.
 
-### Current implementation: step 5.1 — 2026-11-19
+### Foundation: step 5.1 — 2026-11-19
 
 CalendarService now also exposes create_event(*, operation_id: UUID, slot: AppointmentSlot)
 and get_event(*, dentist_id: str, operation_id: UUID). Creation returns an immutable
@@ -792,6 +796,117 @@ passed. New tests cover event validation/immutability, exact read-back, equivale
 offsets, repeat protection, conflicting operation reuse, dentist isolation, busy clipping and
 adjacency, read failures versus missing events, instance lifetime, and availability after
 creation. Chat still ends at ready_to_book; no live model/Google calls or chat writes were made.
+
+### Foundation: step 5.2 — 2026-11-19
+
+CalendarWriteRejected and CalendarWriteUnknown subclass CalendarError and distinguish a call
+that definitely made no new write from one whose result is uncertain. Unknown/unmapped dentists
+and conflicting operation reuse also raise CalendarWriteRejected. Rejection does not prove
+that an earlier attempt left no event: a conflicting retry must preserve the existing one.
+Read failures remain CalendarError and cannot be treated as missing events or definite failures.
+
+MockCalendarService accepts a copied create_failures mapping from UUID to reject/response_lost.
+Keys and modes are validated at setup. Each configured failure is consumed once when creating
+a new event for that operation, after registry/existing-event validation. reject raises before
+storing any event; response_lost stores an active event and then raises CalendarWriteUnknown.
+Existing-event reuse and conflicting details are resolved before failure injection. Other
+operations and dentists remain independent. The existing unavailable_dentists switch continues
+to affect only reads, allowing a lost creation response plus failed read-back to be exercised.
+
+uv run python -m scripts.try_mock_calendar_failures demonstrates a rejected write followed by
+a missing-event lookup, then an independent creation with a lost response followed by read-back
+of the matching active event under the same reference. A repeat of the recovered operation
+returns that event, leaving one busy interval. No automatic retry or replacement reference is
+introduced. The mock knows that response_lost stored an event; the caller only knows the result
+is unknown until read-back succeeds and exact details are checked.
+
+Verification: 565 offline tests, Ruff lint/format, whitespace checks, and the offline demo pass.
+New coverage checks definite no-write effects, read-back after lost responses, same-operation
+reuse after reconciliation, preservation through rejected conflicting retries, read failures
+after uncertain creation, copied/validated one-use configuration, and operation isolation.
+Workflow operation records, verified-success state/replies, reconciliation rules, and local
+booking/conversation serialization are still pending. Chat still stops at ready_to_book.
+
+### Foundation: step 5.3 — 2026-11-19
+
+BookingOperation in app/schemas/booking.py is an immutable backend-owned record containing
+one operation UUID, the exact BookingProposal snapshot, status in_progress/verified/failed/unknown,
+and an optional known event ID. A fresh record generates its operation UUID before writing;
+verification never changes it. The proposal ID continues to identify patient consent, while
+the operation ID identifies creation/read-back. Verified status requires an event ID at the
+schema boundary, but typed shape alone does not prove authorization or provider success.
+
+verify_booking_operation in app/services/booking_verification.py reads by the requested dentist
+and operation UUID and returns a detached operation record. Its pure comparison checks operation,
+dentist, service, exact UTC interval, active status, and a previously known event ID if present.
+Matching read-back sets verified and saves the event ID. Missing, mismatched, cancelled, or
+unreadable results set unknown, retaining the saved proposal, operation UUID, and any known
+event ID. This conservatively prevents absence/read errors from being mistaken for a definite
+write failure. Verification performs a fresh read even for a verified input; the returned
+status represents that latest check, and failed checks preserve the previously known event ID.
+The input record is never changed, and the verifier never creates or retries an event.
+
+uv run python -m scripts.try_booking_verification retains operation records before isolated
+mock writes and demonstrates normal creation (in_progress -> in_progress -> verified), a
+rejected first submission (in_progress -> failed), and forced response loss recovered by
+read-back (in_progress -> unknown -> verified). Created-event counts are one, zero, and one.
+Only this standalone caller assigns write outcomes; reusable guarded creation is not added.
+A later rejected retry must not replace an earlier unknown outcome with failed.
+
+Verification: 595 offline tests, Ruff lint/format, whitespace checks, and the offline demo pass.
+Coverage includes immutable/validated records, JSON serialization, exact match and each mismatch,
+cancelled events, known-event ID preservation, equivalent offsets, failed/missing reads, later
+read recovery, creation-response versus verified status, and repeated verification after a
+lost response without duplicate events. The tests use fake/mock calendars, with no network.
+Conversation state does not yet retain operations; chat still stops at ready_to_book. Per-turn
+serialization, booking guards, write/recovery routing, and verified-success replies remain pending.
+
+### Current implementation: step 5.4 — 2026-11-20
+
+BookingService in app/services/booking.py composes standalone guarded mock booking through
+execute(state: ConversationState) -> BookingExecutionResult. Callers provide accepted backend
+state. The service detaches the mutable snapshot and requires ready_to_book, a proposal matching
+the exact selected saved offer, matching service, and answered dentist/date/time preferences.
+Malformed/unapproved snapshots produce not_approved before I/O; unknown dentists produce
+invalid_slot. This service is not constructed or called by API startup or the chat workflow.
+
+One shared instance owns locks for configured dentists, a short registry lock, and operations
+keyed by proposal UUID. Under the dentist lock it registers the operation before I/O, revalidates
+the exact slot, rechecks availability, creates, and verifies. AvailabilityService.is_slot_available
+shares search candidate validation without truncating at the offer result limit. Eligibility,
+preference bounds, full configured duration/hours, horizon, UTC instants, and future start rules
+apply before the selected dentist's busy interval read. An overlap returns slot_unavailable;
+CalendarError during that read returns read_error. The clock is captured after acquiring the
+guard and checked again before creation so guard waits and slow reads cannot write elapsed slots.
+
+Exact approved slots are never substituted. Invalid slots, stale busy slots, and read failures
+store failed operations without submitting a write. A rejected first submission also stores
+failed. In this slice failed includes definite rejection before submission. That proposal is
+terminal: repeats return failed, and a fresh summary/approval is required for another attempt.
+The first result distinguishes invalid_slot/slot_unavailable/read_error where applicable.
+
+Successful creation saves the event ID before read-back; any creation CalendarError other than
+CalendarWriteRejected is uncertain and reconciles the original operation. Verification alone
+permits verified. Repeated verified execution returns its cached known result, while unknown
+or in-progress execution only reads back the same reference, even after slot expiry. Missing,
+mismatched, cancelled, or unreadable events stay unknown and never cause another write. Saved
+operations survive unexpected later exceptions within this service's lifetime. The standalone
+verifier still performs fresh reads when called directly; BookingService caches verified results.
+
+The mock snapshots created-event values for busy reads, avoiding iteration over a dictionary
+that another dentist's booking may change. Threaded tests hold an empty busy snapshot while
+another call competes, proving one shared dentist guard excludes overlapping creation and
+same-proposal calls reuse one operation. Different dentists can proceed independently. These
+locks do not coordinate independent BookingService instances, processes, or external writers.
+Conversation-wide replacement blocking after unknown outcomes is not supplied by this proposal
+registry; it must be enforced during later conversation integration, before chat writes.
+
+uv run python -m scripts.try_guarded_booking demonstrates pending-state rejection, verified
+creation, same-operation repetition, a competing proposal rejected as occupied, and one event.
+Verification: 644 offline tests, Ruff lint/format, whitespace checks, and the offline demo pass.
+Additional coverage checks exact off-grid/DST selections, proposal collisions, rule corrections,
+clock expiry, read/write/verification failures, terminal rejected proposals, and unexpected-error
+recovery. No live model/Google calls or chat writes were made. Chat remains at ready_to_book.
 
 ## Scheduling journey
 
@@ -923,10 +1038,11 @@ step, explain its request/data flow, verify it, and stop for review.
    Implementation of this read/offer milestone is complete; live-model evaluation remains pending.
 4. **Steps 4.1–4.2 implemented:** selection, exact summary, bound confirmation, refusal, and draft
    abandonment, without writes. ready_to_book records approval only; it is not a booking result.
-5. **Step 5.1 implemented:** standalone mock creation/retrieval, operation repeat protection,
-   and created-event busy visibility. Next model definite/uncertain write failures, then add
-   guarded chat booking, recheck, verification, concurrency guards, and unknown-result handling
-   in separate reviewable slices before enabling Google writes.
+5. **Steps 5.1–5.4 implemented:** mock creation/retrieval, repeat protection, created-event busy
+   visibility, definite/uncertain write simulation, typed operations, verification, and standalone
+   guarded execution with dentist locks. Next introduce conversation serialization, operation
+   binding, chat integration, and unknown-result routing in separate reviewable slices before
+   enabling Google writes.
 6. Add Google test-calendar authorization and read-only availability, then enable the same
    confirmed/verified write path and run opt-in integration checks.
 7. Record fictional end-to-end evaluations, decisions, limitations, and setup; verify a clean
@@ -1153,3 +1269,41 @@ application validation rules.
 - Verified 553 offline tests, Ruff lint/format, whitespace checks, and the demo, with no live
   model/Google calls. Implementation/tests/demo committed in `1688420` after review; no push.
 - Next for review: definite versus uncertain mock write failures before guarded chat booking.
+
+### Step 5.2 — 2026-11-19
+
+- Added definite CalendarWriteRejected and uncertain CalendarWriteUnknown creation outcomes,
+  plus copied/validated one-use mock failures keyed by operation UUID. Rejection writes nothing;
+  lost response stores the event, allowing read-back recovery under the same reference.
+- Added offline failure/recovery tests and scripts.try_mock_calendar_failures. Updated README
+  and CLAUDE.md. Chat has no write/recovery path; workflow operation tracking remains pending.
+- Verified 565 offline tests, Ruff lint/format, whitespace checks, and the offline demo.
+  No live model/Google calls or chat writes were made. Implementation/tests/demo committed
+  in `1a9d541` after review; no push.
+- Next for review: typed booking-operation tracking and deterministic read-back verification.
+
+### Step 5.3 — 2026-11-19
+
+- Added immutable BookingOperation records binding a stable operation UUID to an exact
+  BookingProposal, explicit status, and any known event ID. Added read-back verification that
+  only marks exact active matches verified; missing/mismatched/failed reads remain unknown.
+- Added scripts.try_booking_verification and offline tests for exact/mismatched data, record
+  validation, immutable snapshots, failed-read recovery, and operation reuse after response loss.
+  Updated README and CLAUDE.md. Chat remains unchanged at ready_to_book without writes.
+- Verified 595 offline tests, Ruff lint/format, whitespace checks, and the offline demo.
+  No live model/Google calls were made. Implementation/tests/demo committed in `6083f30`
+  after review; no push.
+- Next for review: guarded standalone mock booking execution before chat integration.
+
+### Step 5.4 — 2026-11-20
+
+- Added standalone BookingService.execute over approved backend state, with per-dentist locks,
+  remembered proposal-bound operations before I/O, exact revalidation/recheck, guarded creation,
+  and verified/cached/reconciled outcomes. Accepted conversation state/history remain unchanged.
+- Reused availability candidate validation for exact selected-slot checks without offer limits.
+  Added scripts.try_guarded_booking and offline tests, including real competing threads and
+  preservation/recovery after unexpected exceptions. Updated README and CLAUDE.md.
+- Verified 644 offline tests, Ruff lint/format, whitespace checks, and the guarded-booking demo.
+  No live model/Google calls or chat writes were made. Implementation/tests/demo committed
+  in `8356eee` after review; no push.
+- Next for review: per-conversation turn serialization before operation binding/chat integration.

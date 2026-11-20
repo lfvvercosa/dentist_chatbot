@@ -125,8 +125,8 @@ ConversationService   → call the model, run the workflow, save state/history, 
 The workflow returns a proposed state and reply. ConversationService applies them only after
 processing succeeds, so an invalid proposal cannot leave a partially changed booking draft.
 
-V2 will add guarded mock writes, availability rechecking, verified booking, and
-duplicate protection, followed by Google test calendars.
+V2 will connect the standalone guarded mock booking service to chat after conversation
+serialization and operation-state integration, followed by Google test calendars.
 V3 will first migrate the working flow
 to LangGraph, then add PostgreSQL persistence, then multi-agent orchestration. WhatsApp and
 deployment infrastructure remain V4 work.
@@ -202,11 +202,129 @@ CalendarError. The existing unavailable_dentists switch applies to busy/event re
 Active created events join seeded busy intervals, so later availability searches exclude them.
 Events and repeat protection disappear when the mock instance is replaced.
 
-Chat still stops at ready_to_book and never calls these creation/retrieval methods. The demo's
-comparison is not a guarded chat booking path. Approval enforcement, slot revalidation/recheck,
-serialization, overlap protection across operations, write-failure/unknown-result handling, and
-workflow verification remain later slices, before Google integration. Calendar creation itself
-does not enforce clinic rules or availability.
+Chat still stops at ready_to_book and never calls these creation/retrieval methods. This demo
+does not exercise the guarded BookingService described below. Calendar creation itself does
+not enforce clinic rules or availability; the standalone service composes those checks.
+
+## Offline mock write-failure demo
+
+```bash
+uv run python -m scripts.try_mock_calendar_failures
+```
+
+Step 5.2 adds explicit definite/uncertain creation errors and deterministic one-use mock
+failures. Configure `create_failures={operation_uuid: "reject"}` to raise
+`CalendarWriteRejected` before storage, or `"response_lost"` to store the event and then raise
+`CalendarWriteUnknown`. Configuration is copied, requires UUID keys and one of these two
+modes, and affects only the named operation's next new-event creation attempt. Registered
+calendar validation and existing-event/conflicting-reuse checks happen first. A normal
+same-operation retry after rejection can succeed; after a lost response it returns the
+existing event without duplicating it. No automatic retry is performed.
+
+The demo uses independent fictional operations and prints:
+
+```text
+Definite failure: CalendarWriteRejected
+Read-back after rejection: None
+Busy intervals after rejection: 0
+Uncertain outcome: CalendarWriteUnknown
+Recovered matching active event: True
+Same-operation repeat returns recovered event: True
+Busy intervals after recovery and repeat: 1
+```
+
+Both write errors subclass CalendarError. A rejected call definitely made no new write, but
+an event from an earlier attempt may exist (for example, conflicting reuse of a reference).
+Unknown means creation may have happened. Read back with the same operation reference before
+considering a retry; a read failure cannot establish that the event is absent. The mock's
+response_lost mode always stores the event internally, but callers must discover that through
+retrieval. The demo checks the exact operation, service, dentist, interval, and active status.
+Chat has no write/recovery path or booking-operation state yet; ready_to_book is still approval
+only. These simulations require no credentials, network, or running servers.
+
+## Offline booking-operation verification demo
+
+```bash
+uv run python -m scripts.try_booking_verification
+```
+
+Step 5.3 adds an immutable BookingOperation: one server-generated operation UUID bound to an
+exact BookingProposal, plus in_progress/verified/failed/unknown status and an optional known
+event ID. The demo retains this record before submitting a fictional write. A creation response
+can save the event ID while leaving the operation in_progress; read-back must still verify it.
+
+`verify_booking_operation(operation, calendar)` retrieves the event using the saved dentist and
+operation UUID, then compares operation, dentist, service, exact UTC start/end, active status,
+and the event ID if already known. A match returns a new verified record with its event ID.
+Missing, mismatched, cancelled, or unreadable events return unknown, preserving the original
+proposal and references. A missing lookup is not proof that an uncertain write failed. Every
+verification call performs a fresh read, including for previously verified records; a later
+failed check returns unknown while retaining the known event ID. The verifier never creates,
+retries, or substitutes an event. Caller-owned records are unchanged by verification.
+
+The runnable demo uses separate mocks for normal creation, a forced rejection, and a forced
+lost response. Its actual status sequences are:
+
+```text
+Normal creation: in_progress -> in_progress -> verified
+Rejected creation: in_progress -> failed
+Lost response: in_progress -> unknown -> verified
+```
+
+The rejected case has zero busy intervals; each other case has one. The demo marks failed
+only after a rejected first submission of a fresh operation. A later rejected retry must not
+erase an earlier unknown outcome. The schema validates record shape, including an event ID
+for verified status; authorization and transition rules remain backend workflow responsibilities.
+This verification demo owns its records; the standalone BookingService below also retains
+operations. Conversation state, chat prompts/replies, and the API are unchanged; chat still
+ends at ready_to_book without writes. Conversation serialization and chat recovery remain
+future work.
+
+## Offline guarded booking demo
+
+```bash
+uv run python -m scripts.try_guarded_booking
+```
+
+Step 5.4 adds `BookingService.execute(state)`. The standalone demo supplies fictional backend
+state and a fixed clock, with no Claude, HTTP server, credentials, or network. Actual output:
+
+```text
+Pending summary: not_approved
+Approved summary: verified
+Repeated execution: verified; same operation: True
+Competing summary for the occupied slot: slot_unavailable
+Busy intervals in selected slot: 1
+```
+
+The service requires ready_to_book, a proposal matching the exact selected saved offer,
+matching service, and answered preferences. Under one local lock for the selected dentist,
+it saves a new operation, revalidates clinic/preference rules, rechecks busy intervals,
+creates the event, and calls verify_booking_operation. AvailabilityService.is_slot_available
+shares candidate validation with find_slots, checks the full exact interval, and reads only
+the selected dentist. Offer result limits cannot hide a valid selected slot. The clock is
+read after acquiring the lock and again before writing, so waiting or a slow busy read cannot
+authorize a slot that has already started.
+
+Operations are retained by proposal UUID before calendar I/O. A verified repeat returns the
+known result. An unknown/in-progress repeat only reads back the original operation; it never
+submits another write, even if lookup returns no event. A rejected first write is failed;
+other calendar errors during creation are uncertain and trigger read-back. Event IDs are
+saved before verification, and unexpected later exceptions leave the operation available for
+read-only recovery. Accepted conversation state/history are never edited by this service.
+
+Pre-write results distinguish invalid_slot, slot_unavailable, and read_error. These store a
+failed operation, and repeated execution of that proposal returns failed: a fresh summary
+and approval are required before a new attempt. The service never substitutes another slot.
+failed therefore also covers a definite rejection before submission, rather than only a
+provider write rejection. not_approved returns without a calendar call or operation allocation.
+
+Threaded offline tests prove overlapping proposals sharing one dentist cannot both create,
+same-proposal concurrent calls reuse one operation, and another dentist can proceed independently.
+These guarantees require one shared BookingService instance; its locks/records are in memory,
+and independent calendar writers are outside its guard. Conversation-wide replacement blocking
+after unknown outcomes and full-turn serialization remain prerequisites for chat integration.
+No startup/API/chat code calls this service yet; chat remains at ready_to_book.
 
 ## Offline slot calculation demo
 
