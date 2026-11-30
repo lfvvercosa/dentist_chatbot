@@ -79,6 +79,7 @@ class ClaudeClient(LLMClient):
             slot_update=decision.slot_update,
             confirmation_update=decision.confirmation_update,
             booking_answer=decision.booking_answer,
+            booking_request_update=decision.booking_request_update,
         )
 
 

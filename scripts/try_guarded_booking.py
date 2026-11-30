@@ -70,7 +70,7 @@ def main() -> None:
         "Busy intervals in selected slot: "
         f"{len(calendar.get_busy_intervals(slot.dentist_id, slot.interval))}"
     )
-    print("Chat remains at ready_to_book; BookingService is not wired into the API.")
+    print("This isolated demo uses mocks; active API chat also supports guarded mock booking.")
 
 
 if __name__ == "__main__":

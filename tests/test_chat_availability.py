@@ -391,3 +391,6 @@ def test_real_api_startup_wires_mock_availability_without_credentials(fake_llm, 
         assert "Opções verificadas" in response.json()["reply"]
         assert isinstance(app.state.calendar_service, MockCalendarService)
         assert app.state.conversation_service._states["startup"].stage == "offering_slots"
+        assert app.state.conversation_service._booking_turn._booking is app.state.booking_service
+        assert app.state.booking_service._calendar is app.state.calendar_service
+        assert app.state.availability_service._calendar is app.state.calendar_service

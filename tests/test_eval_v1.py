@@ -280,6 +280,8 @@ def test_evaluation_saves_the_exact_prompt_with_state_for_each_turn(
             "slots_checked_at": None,
             "selected_slot": None,
             "booking_proposal": None,
+            "booking_operation": None,
+            "completed_bookings": [],
         },
         {
             "stage": "collecting_preferences",
@@ -291,6 +293,8 @@ def test_evaluation_saves_the_exact_prompt_with_state_for_each_turn(
             "slots_checked_at": None,
             "selected_slot": None,
             "booking_proposal": None,
+            "booking_operation": None,
+            "completed_bookings": [],
         },
     ]
 

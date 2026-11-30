@@ -10,6 +10,7 @@ from app.core.clinic_config import load_clinic_config
 from app.core.scheduling_config import load_scheduling_config
 from app.llm.client import ChatMessage, LLMClient, LLMError, LLMResult
 from app.schemas.appointment import (
+    BookingRequestUpdate,
     ConfirmationUpdate,
     DatePreference,
     DatePreferenceUpdate,
@@ -43,6 +44,7 @@ class FakeLLM(LLMClient):
         self.slot_update: SlotSelectionUpdate | None = None
         self.confirmation_update: ConfirmationUpdate | None = None
         self.booking_answer: str | None = None
+        self.booking_request_update: BookingRequestUpdate | None = None
 
     def generate(self, system: str, messages: Sequence[ChatMessage]) -> LLMResult:
         self.calls.append((system, list(messages)))
@@ -63,6 +65,7 @@ class FakeLLM(LLMClient):
             slot_update=self.slot_update,
             confirmation_update=self.confirmation_update,
             booking_answer=self.booking_answer,
+            booking_request_update=self.booking_request_update,
         )
 
 

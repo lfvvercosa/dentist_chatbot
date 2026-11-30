@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 from app.schemas.appointment import (
+    BookingRequestUpdate,
     ConfirmationUpdate,
     DatePreferenceUpdate,
     DentistPreferenceUpdate,
@@ -41,6 +42,7 @@ class LLMResult:
     slot_update: SlotSelectionUpdate | None = None
     confirmation_update: ConfirmationUpdate | None = None
     booking_answer: str | None = None
+    booking_request_update: BookingRequestUpdate | None = None
 
 
 class LLMError(Exception):

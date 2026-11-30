@@ -11,6 +11,7 @@ import pytest
 from app.llm.claude import ClaudeClient
 from app.llm.client import ChatMessage, LLMError
 from app.schemas.appointment import (
+    BookingRequestUpdate,
     ConfirmationUpdate,
     DatePreference,
     DatePreferenceUpdate,
@@ -56,6 +57,7 @@ def make_response(
     booking_answer=None,
     slot_update=None,
     confirmation_update=None,
+    booking_request_update=None,
 ):
     body = json.dumps(
         {
@@ -82,6 +84,8 @@ def make_response(
             "booking_answer": booking_answer,
             "slot_update": slot_update or {"action": "keep", "option_number": None},
             "confirmation_update": confirmation_update or {"action": "keep", "proposal_id": None},
+            "booking_request_update": booking_request_update
+            or {"action": "keep", "operation_id": None},
         }
     )
     return SimpleNamespace(
@@ -97,6 +101,49 @@ def make_response(
 
 def make_client(sdk):
     return ClaudeClient(sdk, model="claude-opus-5-5", effort="low", max_tokens=1000)
+
+
+def test_adapter_validates_and_transports_bound_new_booking_control():
+    from uuid import uuid4
+
+    reference = uuid4()
+    sdk = StubSDK(
+        response=make_response(
+            booking_request_update={
+                "action": "new",
+                "operation_id": str(reference),
+            }
+        )
+    )
+    result = make_client(sdk).generate("system", [ChatMessage("user", "another appointment")])
+    assert result.booking_request_update == BookingRequestUpdate(
+        action="new", operation_id=reference
+    )
+    assert "booking_request_update" in sdk.calls[0]["output_config"]["format"]["schema"]["required"]
+
+
+@pytest.mark.parametrize(
+    "update",
+    [
+        {"action": "new", "operation_id": None},
+        {"action": "keep", "operation_id": "00000000-0000-4000-8000-000000000001"},
+        {"action": "new", "operation_id": "invalid"},
+        {"action": "cancel", "operation_id": None},
+    ],
+)
+def test_adapter_rejects_invalid_new_booking_control(update):
+    sdk = StubSDK(response=make_response(booking_request_update=update))
+    with pytest.raises(LLMError, match="invalid assistant decision"):
+        make_client(sdk).generate("system", [ChatMessage("user", "message")])
+
+
+def test_adapter_requires_new_booking_control_field():
+    payload = {
+        key: value for key, value in _VALID_DECISION.items() if key != "booking_request_update"
+    }
+    sdk = StubSDK(response=make_response(raw=json.dumps(payload)))
+    with pytest.raises(LLMError, match="invalid assistant decision"):
+        make_client(sdk).generate("system", [ChatMessage("user", "message")])
 
 
 def test_sends_request_and_returns_text_and_usage():
@@ -464,6 +511,7 @@ _VALID_DECISION = {
     "booking_answer": None,
     "slot_update": {"action": "keep", "option_number": None},
     "confirmation_update": {"action": "keep", "proposal_id": None},
+    "booking_request_update": {"action": "keep", "operation_id": None},
 }
 
 

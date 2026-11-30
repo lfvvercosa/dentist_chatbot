@@ -206,3 +206,20 @@ class ConfirmationUpdate(BaseModel):
         if (self.action in ("confirm", "decline")) != (self.proposal_id is not None):
             raise ValueError("only confirm and decline require a proposal_id")
         return self
+
+
+class BookingRequestUpdate(BaseModel):
+    """Explicitly begin a separate appointment after a specific verified operation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    action: Literal["keep", "new"]
+    operation_id: UUID | None = Field(
+        description="Current verified operation UUID for new; null for keep"
+    )
+
+    @model_validator(mode="after")
+    def require_reference_only_for_new(self) -> "BookingRequestUpdate":
+        if (self.action == "new") != (self.operation_id is not None):
+            raise ValueError("only new requires an operation_id")
+        return self

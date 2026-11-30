@@ -17,9 +17,12 @@ def build_system_prompt(config: ClinicConfig) -> str:
     return template.replace(_PLACEHOLDER, _render_facts(config))
 
 
-def build_turn_prompt(system_prompt: str, state: ConversationState, *, now: datetime) -> str:
+def build_turn_prompt(
+    system_prompt: str, state: ConversationState, *, now: datetime, booking_enabled: bool = False
+) -> str:
     """Append saved preferences and the request's current time in the clinic timezone."""
     context = {
+        "calendar": {"mode": "mock", "booking_enabled": booking_enabled},
         "current_time": {
             "timezone": str(now.tzinfo),
             "local_datetime": now.isoformat(),
@@ -60,6 +63,14 @@ def build_turn_prompt(system_prompt: str, state: ConversationState, *, now: date
                 if state.booking_proposal is not None
                 else None
             ),
+            "booking_operation": (
+                state.booking_operation.model_dump(mode="json")
+                if state.booking_operation is not None
+                else None
+            ),
+            "completed_bookings": [
+                item.model_dump(mode="json") for item in state.completed_bookings
+            ],
         },
     }
     return f"{system_prompt}\n\n## Current backend workflow state\n{json.dumps(context)}"

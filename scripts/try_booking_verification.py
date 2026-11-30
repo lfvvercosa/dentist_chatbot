@@ -56,7 +56,7 @@ def main() -> None:
         print(
             f"  Busy intervals: {len(calendar.get_busy_intervals(slot.dentist_id, slot.interval))}"
         )
-    print("Operation records live in this demo; chat still stops at ready_to_book.")
+    print("This isolated demo uses mocks; active API chat also supports guarded mock booking.")
 
 
 if __name__ == "__main__":

@@ -49,12 +49,12 @@ def selected_slot_reply(
     heading = "Opção de demonstração selecionada" if language == "pt" else "Selected demo option"
     footer = (
         "Você confirma esses dados para agendamento? Responda sim ou não. "
-        "Nada foi reservado ou agendado. Esta demonstração registra sua aprovação; "
-        "a criação na agenda ainda não está disponível."
+        "Nada foi reservado ou agendado. A disponibilidade precisa ser verificada novamente "
+        "antes da criação na agenda."
         if language == "pt"
         else "Do you confirm these exact details for booking? Please answer yes or no. "
-        "Nothing has been reserved or booked. This demo records your approval; "
-        "calendar booking is not available yet."
+        "Nothing has been reserved or booked. Availability must be checked again "
+        "before creating an appointment."
     )
     return f"{heading}:\n\n{_slot_details(slot, clinic)}\n\n{footer}"
 

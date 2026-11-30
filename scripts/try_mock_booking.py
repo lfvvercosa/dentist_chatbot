@@ -52,7 +52,7 @@ def main() -> None:
     repeated = calendar.create_event(operation_id=operation_id, slot=slot)
     print(f"Repeated creation returns the same event: {repeated == created}")
     print(f"Busy intervals after repeat: {len(calendar.get_busy_intervals(dentist.id, interval))}")
-    print("Only this standalone mock was changed; chat still stops at ready_to_book.")
+    print("This isolated demo uses mocks; active API chat also supports guarded mock booking.")
 
 
 if __name__ == "__main__":

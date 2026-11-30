@@ -86,6 +86,14 @@ def _withdrawn(
             "The previous booking attempt still needs verification. "
             "Please contact the clinic before making another appointment request."
         )
+    elif state.completed_bookings:
+        reply = (
+            "O pedido atual foi descartado sem criar um novo evento. "
+            "Seus agendamentos de demonstração anteriores não foram cancelados."
+            if language == "pt"
+            else "The current appointment request was discarded without creating a new event. "
+            "Your earlier demo bookings have not been cancelled."
+        )
     return clear_booking(state), reply
 
 
@@ -108,6 +116,10 @@ def resolve_confirmation(
         or proposal.slot not in state.candidate_slots
         or proposal.slot.interval.start <= now.astimezone(UTC)
         or (result.slot_update is not None and result.slot_update.action != "keep")
+        or (
+            result.booking_request_update is not None
+            and result.booking_request_update.action != "keep"
+        )
     ):
         return None
     if update.proposal_id != proposal.proposal_id:

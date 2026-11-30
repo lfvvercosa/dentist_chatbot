@@ -6,10 +6,16 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.scheduling_config import load_scheduling_config
+from app.llm.client import LLMError
 from app.schemas.appointment import (
     BookingProposal,
     ConfirmationUpdate,
     DentistPreference,
+    DentistPreferenceUpdate,
+    ServicePreferenceUpdate,
+    SlotSelectionUpdate,
+    TimePreference,
+    TimePreferenceUpdate,
 )
 from app.schemas.booking import BookingOperation
 from app.schemas.conversation import ConversationState
@@ -111,6 +117,62 @@ def test_stale_workflow_draft_cannot_erase_or_downgrade_operation(context):
     )
     _apply_state(c.state, unknown_snapshot)
     assert c.state.booking_operation == verified
+
+
+@pytest.mark.parametrize(
+    "action", ["faq", "correction", "reselection", "decline", "abandon", "escalation"]
+)
+def test_normal_chat_turns_preserve_bound_operation_while_changing_only_the_draft(context, action):
+    c = context
+    c.trace.read_error = True
+    operation = c.booking.execute(c.state).operation
+    assert operation.status == "unknown"
+    old_proposal = c.state.booking_proposal
+    if action == "faq":
+        c.llm.intent = "other"
+    elif action == "correction":
+        c.llm.time_update = TimePreferenceUpdate(
+            action="set",
+            preference=TimePreference(kind="window", start_time="14:07", end_time="14:07"),
+        )
+    elif action == "reselection":
+        c.llm.slot_update = SlotSelectionUpdate(action="set", option_number=1)
+    elif action in ("decline", "abandon"):
+        c.llm.confirmation_update = ConfirmationUpdate(
+            action=action, proposal_id=old_proposal.proposal_id if action == "decline" else None
+        )
+    else:
+        c.llm.escalation = "emergency"
+    c.conversation.handle_message("one", "Fictional follow-up")
+    assert c.state.booking_operation == operation
+    assert len(c.trace.creates) == 1
+    if action in ("decline", "abandon", "escalation"):
+        assert c.state.stage == "chatting" and c.state.booking_proposal is None
+    elif action in ("correction", "reselection"):
+        assert c.state.booking_proposal == old_proposal  # unresolved attempts block replacement
+
+
+@pytest.mark.parametrize("failure", ["provider", "validation"])
+def test_rejected_turn_cannot_discard_prior_operation(context, failure):
+    c = context
+    c.trace.read_error = True
+    c.booking.execute(c.state)
+    before = c.state.model_copy(deep=True)
+    if failure == "provider":
+        c.llm.error = LLMError("simulated provider failure")
+    else:
+        c.llm.service_update = ServicePreferenceUpdate(action="set", service_id="cleaning")
+        c.llm.dentist_update = DentistPreferenceUpdate(action="set", dentist_id="unknown")
+    if failure == "provider":
+        with pytest.raises(LLMError):
+            c.conversation.handle_message("one", "Fictional rejected follow-up")
+        assert c.state == before
+    else:
+        # While unresolved, even proposed corrections are ignored in favor of status/recovery.
+        c.conversation.handle_message("one", "Fictional rejected follow-up")
+        assert c.state.booking_operation == before.booking_operation
+        assert c.state.service_id == before.service_id
+        assert c.state.messages[:-2] == before.messages
 
 
 @pytest.mark.parametrize("read_failure", ["read_error", "missing"])

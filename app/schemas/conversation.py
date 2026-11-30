@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from app.core.clinic_config import Slug
 from app.llm.client import ChatMessage
@@ -16,7 +16,13 @@ from app.schemas.appointment import (
 from app.schemas.booking import BookingOperation
 
 ConversationStage = Literal[
-    "chatting", "collecting_preferences", "offering_slots", "awaiting_confirmation", "ready_to_book"
+    "chatting",
+    "collecting_preferences",
+    "offering_slots",
+    "awaiting_confirmation",
+    "ready_to_book",
+    "booked",
+    "booking_unknown",
 ]
 
 
@@ -37,3 +43,11 @@ class ConversationState(BaseModel):
     booking_proposal: BookingProposal | None = None
     # Calendar-side-effect bookkeeping survives draft corrections/withdrawal/escalation.
     booking_operation: BookingOperation | None = None
+    completed_bookings: list[BookingOperation] = Field(default_factory=list)
+
+    @field_validator("completed_bookings")
+    @classmethod
+    def require_verified_history(cls, values: list[BookingOperation]) -> list[BookingOperation]:
+        if any(item.status != "verified" for item in values):
+            raise ValueError("completed bookings must contain verified operations")
+        return values

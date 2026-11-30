@@ -30,3 +30,8 @@ class BookingOperation(BaseModel):
         if self.status == "verified" and self.event_id is None:
             raise ValueError("a verified operation requires an event_id")
         return self
+
+    @property
+    def reference(self) -> str:
+        """Stable demo reference rendered by Python, never an LLM-invented provider ID."""
+        return f"DEMO-{self.operation_id.hex[:12].upper()}"

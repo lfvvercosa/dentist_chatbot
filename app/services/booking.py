@@ -1,4 +1,4 @@
-"""Guarded single-process booking execution with conversation-bound operations."""
+"""Guarded single-process booking execution shared by chat and standalone demos."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -35,9 +35,11 @@ class BookingExecutionResult:
 class BookingService:
     """One shared instance owns dentist locks and operations keyed by proposal revision.
 
-    Callers supply accepted backend state. Operations are attached to that state before
-    calendar I/O and survive draft changes. Locks and records protect callers sharing
-    this instance and vanish on restart. Other calendar writers are outside this guard.
+    Callers supply accepted backend state, never raw model decisions. Chat passes canonical
+    conversation state under its turn lock. Operations are
+    attached to that state before calendar I/O and survive draft changes. Locks/records protect
+    only callers sharing this instance and vanish on restart; other calendar writers are
+    outside this guard.
     """
 
     def __init__(

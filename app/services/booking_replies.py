@@ -1,0 +1,66 @@
+"""Patient replies grounded in backend booking records/results, with explicit demo scope."""
+
+from app.core.clinic_config import ClinicConfig
+from app.llm.client import ResponseLanguage
+from app.schemas.booking import BookingOperation
+from app.services.slot_offers import _slot_details
+
+
+def operation_reply(
+    operation: BookingOperation, clinic: ClinicConfig, language: ResponseLanguage
+) -> str:
+    details = _slot_details(operation.proposal.slot, clinic)
+    if operation.status == "verified":
+        heading = (
+            "Agendamento confirmado e verificado na agenda de demonstração"
+            if language == "pt"
+            else "Booking confirmed and verified in the demo calendar"
+        )
+        footer = (
+            "Este registro é apenas de demonstração, não um agendamento em uma clínica real. "
+            "Para solicitar outra consulta separada, diga explicitamente que quer "
+            "um novo agendamento."
+            if language == "pt"
+            else "This is a demo record, not an appointment at a real clinic. "
+            "To request another separate appointment, explicitly ask for a new booking."
+        )
+    else:
+        heading = (
+            "O resultado da tentativa de agendamento ainda não foi verificado"
+            if language == "pt"
+            else "The booking attempt's outcome is still unverified"
+        )
+        footer = (
+            "A tentativa pode ter criado um evento. Vou manter a mesma referência e não criar "
+            "outro enquanto isso não for esclarecido. Peça para verificar novamente ou entre "
+            f"em contato com a clínica: {clinic.phone}. Esta é uma demonstração."
+            if language == "pt"
+            else "The attempt may have created an event. I will keep the same reference "
+            "and will not "
+            "create another until this is resolved. Ask me to check again or contact the clinic: "
+            f"{clinic.phone}. This is a demonstration."
+        )
+    label = "Referência" if language == "pt" else "Reference"
+    return f"{heading}:\n\n{details}\n\n{label}: {operation.reference}\n\n{footer}"
+
+
+def failed_booking_reply(clinic: ClinicConfig, language: ResponseLanguage) -> str:
+    return (
+        "Não foi possível criar o agendamento de demonstração nesta tentativa. "
+        "Nenhum novo evento foi criado. Para tentar novamente, escolha um horário e confirme "
+        f"um novo resumo, ou entre em contato com a clínica: {clinic.phone}."
+        if language == "pt"
+        else "The demo booking could not be created in this attempt. No new event was created. "
+        "To try again, select a slot and confirm a fresh summary, or contact the clinic: "
+        f"{clinic.phone}."
+    )
+
+
+def stale_slot_reply(language: ResponseLanguage) -> str:
+    return (
+        "O horário aprovado deixou de estar disponível ou válido. Nenhum evento foi criado "
+        "nesta tentativa. É necessário escolher e confirmar um novo horário."
+        if language == "pt"
+        else "The approved slot is no longer available or valid. No event was created in this "
+        "attempt. Please select and confirm a new slot."
+    )

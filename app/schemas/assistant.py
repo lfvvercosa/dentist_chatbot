@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.llm.client import ConversationIntent, EscalationLevel, ResponseLanguage
 from app.schemas.appointment import (
+    BookingRequestUpdate,
     ConfirmationUpdate,
     DatePreferenceUpdate,
     DentistPreferenceUpdate,
@@ -38,6 +39,9 @@ class AssistantDecision(BaseModel):
     )
     confirmation_update: ConfirmationUpdate = Field(
         description="Response to the exact saved booking proposal, or abandonment of the draft"
+    )
+    booking_request_update: BookingRequestUpdate = Field(
+        description="Separate appointment after the current verified booking; keep otherwise"
     )
     booking_answer: str | None = Field(
         description="Clinic answer alongside a booking follow-up; no questions; null otherwise"
