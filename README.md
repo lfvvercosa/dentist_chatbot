@@ -20,132 +20,107 @@ Streamlit  →  FastAPI /chat  →  ConversationService  →  Claude
 See [docs/v1-scope.md](docs/v1-scope.md) for the completed checklist and
 [docs/v1-decisions.md](docs/v1-decisions.md) for design choices, lessons, and limitations.
 
-V2 development has started; see [docs/v2-scope.md](docs/v2-scope.md). Steps 1.1–2.6 introduce typed,
-in-memory conversation state, booking intent, service/dentist/date/time preference extraction,
-deterministic preference completeness checks, and backend missing-detail questions.
-Each Claude request includes saved preferences and the current time in the configured clinic
-timezone, alongside the separate message history.
-A booking turn collects missing preferences or moves to `offering_slots` after a successful
-search. FAQs preserve the pending draft/options/selection, while escalation takes priority and clears
-saved preferences, options, and selection. Claude proposes keeping, setting, or clearing a
-service or dentist, or explicitly accepting any eligible dentist. Python validates the IDs and
-checks the merged service/dentist pair against clinic configuration. An incompatible pair gets
-a clarification with eligible dentists; the requested choices remain until the patient changes
-them. An unanswered preference remains distinct from "any dentist."
+V2 now includes **milestone 5: guarded mock booking through chat**. V2 remains in progress;
+Google test calendars and final release evaluation are milestones 6–7. See
+[the scope and implementation record](docs/v2-scope.md).
 
-Dates use keep/set/clear updates and one inclusive start/end range; a single day has equal
-endpoints. Claude interprets relative dates from the supplied clock and is instructed to ask
-about ambiguous dates. Python rejects past dates, clears the date preference, and asks for a
-replacement without changing service/dentist choices. Today is allowed as a date preference.
+The active app collects service, dentist, date/range, and time preferences, calculates checked
+demo options, and stores an exact selection. Python validates IDs, eligibility, hours, duration,
+timezone, and future starts. Missing details get one backend question at a time; explicit
+“any dentist/time” differs from unanswered. Corrections invalidate selection and approval.
+FAQs preserve the draft; configured escalation takes priority and clears pending authorization.
 
-Time preferences support morning/afternoon/evening, exact times, inclusive windows (including
-one-sided bounds), and an explicit "any time," distinct from unanswered. Named periods have
-explicit demo meanings: morning before noon, afternoon from noon to 18:00, and evening from
-18:00 to the end of the day. Times describe appointment starts in the configured clinic timezone.
-Claude proposes keep/set/clear updates; Python validates their shape and clears fully elapsed
-times when the selected date is only today. Partially elapsed windows and preferences applying
-to future days are retained. Date corrections also recheck the retained time. Ambiguous
-corrections are instructed to clear the old time and ask for clarification.
-
-After merging and validating preferences on a booking turn, Python reports missing fields in
-service/dentist/date/time order and any service/dentist conflict. Explicit any dentist/any time
-count as answers; named periods and date ranges also count. A draft is complete only when no
-fields are missing and no compatibility conflict remains. This derived result is not saved as
-a second state flag. It drives the existing dentist-conflict clarification and appears in logs
-as `preferences_complete`, `missing_preferences`, and `preference_conflicts`. FAQ/escalation
-turns skip this assessment and log `None` for those fields.
-
-For ordinary incomplete booking turns, the backend asks one missing-detail question in that
-same order, in Portuguese or English. The dentist question lists configured eligible providers
-and offers the explicit any choice; it never automatically selects the only eligible dentist.
-The actual question is saved in history and evaluation reports. Escalation, past-date/time,
-and dentist-conflict guidance take priority. A clear proposal preserves Claude's specific
-ambiguity/withdrawal clarification; complete valid drafts now trigger backend availability
-searches. Standalone FAQs keep their normal generated answers. For mixed clinic-question/
-booking messages, Claude's internal `booking_answer` carries the clinic answer without a
-follow-up question; Python preserves it before adding a missing-detail question or search outcome. The same
-Claude call supplies both, and the public API still returns just conversation_id and reply.
-
-Step 3.1 adds a read-only CalendarService contract and an in-memory mock with fictional busy
-intervals. Step 3.2 adds AvailabilityService, which calculates exact candidate appointments
-using clinic hours, service duration, preferences, and mock busy intervals. The standalone
-demos below exercise these services. Step 3.3 connects them to chat: API startup creates one
-shared mock calendar with an explicitly empty calendar for each configured dentist, then
-injects AvailabilityService into ConversationService. Complete non-escalating booking turns
-perform a fresh search and return checked, clearly labeled demonstration options, except when
-resolving or retaining a saved selection as described below.
-
-The server saves exact candidate slots and their request-clock timestamp as `candidate_slots`
-and `slots_checked_at`. Changed preferences replace or clear old offers; no matches, invalid search
-inputs, or calendar read errors clear offers and receive distinct backend replies. An out-of-range
-date request gets the actual allowed dates. FAQs retain the previous offer snapshot without
-rechecking it. A failed model call/decision preserves accepted state/history. Demo offers show
-full dates, times, UTC offsets, service/dentist names, and clinic timezone. Nothing is reserved.
-
-Steps 4.1–4.2 add selection, exact summaries, and bound confirmation. After offers, Claude proposes a `slot_update`:
-`set` with a one-based `option_number`, `keep`, or `clear` for an ambiguous/withdrawn selection.
-Python resolves the choice against the saved list without searching again or changing its order,
-saves the exact `selected_slot` and a frozen `booking_proposal`, and enters `awaiting_confirmation`.
-The proposal contains a server-generated UUID identifying this exact summary revision. The localized summary shows the
-stored service, dentist, start/end timestamps with UTC offsets, and clinic timezone. Selecting
-from an any-dentist list preserves that preference. A selection is neither confirmation nor
-a reservation. Python asks whether to approve these exact details and states that no calendar
-event has been created. The previous `slot_selected` stage is replaced by `awaiting_confirmation`.
-
-FAQs preserve a selection. Changed/cleared/expired preferences and escalation clear it. An
-ambiguous choice clears the selection and retains offers for clarification; an out-of-list
-number receives backend guidance. A missing offer list or elapsed chosen start causes collection
-or fresh offers without selecting from the replacement list. Bare consent never selects an
-option by default. With a saved summary, Claude interprets the answer as `confirmation_update`:
-`keep`, `confirm`, `decline`, or `abandon`. Confirm/decline must carry the exact saved proposal ID;
-keep/abandon use null. Matching approval of an unchanged future slot moves to `ready_to_book`.
-Repeated approval retains the same proposal and response. A new selection, including the same
-option selected again, creates a fresh ID and requires another confirmation turn. Selection
-plus consent in one message only produces the confirmation question.
-
-"Yes, but another time" changes preferences and cannot approve the old summary. A refusal of
-the matching summary or explicit whole-draft abandonment clears the booking fields and retains
-history. Abandonment works at any draft stage; it never cancels an existing event. FAQs preserve
-pending/approved state, while escalation clears it. Stale or cross-conversation proposal IDs
-cannot approve or discard the current summary. Failed model calls/decisions preserve accepted
-state/history. Evaluation reports include interpreted confirmation and the proposal snapshots.
-Offline tests use scripted decisions; live confirmation interpretation is not evaluated.
-
-The Python flow is split by responsibility:
+Selection creates an immutable summary with a proposal UUID in `awaiting_confirmation`.
+The patient must confirm those exact details in a later turn. Bare consent, selection plus
+consent, stale IDs, corrections, refusal, and escalation cannot create an event. Approval
+enters `ready_to_book` internally and immediately runs guarded execution; approval alone is
+never reported as booking success.
 
 ```text
-ConversationService   → call the model, run the workflow, save state/history, log metadata
-  SchedulingWorkflow  → route escalation/FAQ/booking, ask questions, search availability
-    PreferenceResolver → merge proposals into a separate draft and validate preferences
-    resolve_slot_selection → resolve or retain an exact saved choice and render its summary
-    resolve_confirmation / withdraw_booking → bind approval or discard a draft
-    AvailabilityService → calculate slots through CalendarService
+Streamlit → FastAPI /chat → ConversationService (complete turn lock per conversation)
+  Claude → validated preference, selection, confirmation, or explicit new-request proposal
+  SchedulingWorkflow → validate saved summary and bind authorization
+  BookingTurnService → BookingService (booking lock per dentist)
+    register operation → exact revalidation + busy recheck → create once → retrieve + verify
+  backend result reply → accepted state/history → HTTP response
 ```
 
-The workflow returns a proposed state and reply. ConversationService applies them only after
-processing succeeds, so an invalid proposal cannot leave a partially changed booking draft.
+Startup creates one shared in-memory MockCalendarService with separate initially empty
+calendars per dentist. AvailabilityService and BookingService share that mock and scheduling
+configuration. Created events enter busy reads. No Google or real-clinic calendar is connected.
+The evaluation runner also enables guarded mock booking.
 
-V2 will connect the standalone guarded mock booking service to chat after conversation
-serialization and operation-state integration, followed by Google test calendars.
-V3 will first migrate the working flow
-to LangGraph, then add PostgreSQL persistence, then multi-agent orchestration. WhatsApp and
-deployment infrastructure remain V4 work.
+- `booked`: read-back matched the active event, operation, dentist, service, exact interval,
+  and any known event ID. The backend reply shows stored details and a stable `DEMO-…`
+  reference, explicitly labeled as a demonstration. Repeats return the same known result.
+- `booking_unknown`: a write may have happened but read-back could not verify it. Later
+  booking/status turns only retrieve the original operation under the same reference; they
+  cannot submit another write or bypass it with another draft.
+- An occupied or expired approved slot produces fresh alternatives requiring selection and
+  confirmation again. A definite failure clears old authorization before another attempt.
 
-When testing a booking request, the backend log now includes
-`intent=booking stage=collecting_preferences`. This records the workflow stage, not a confirmed
-appointment. A successful offer uses `stage=offering_slots` with `availability=found` and the
-new-offer count. Other search outcomes are `none_found`, `invalid_search`, and `read_error`;
-unsearched turns log `not_searched`. Normal logs do not include patient messages. Intent interpretation still depends
-on Claude; offline tests verify transitions with fakes rather than real model judgments.
+After verified success, an explicitly separate request can start another appointment. Claude
+proposes `booking_request_update.action=new` with the current verified operation UUID. Python
+validates that binding and new preferences before archiving the old result in `completed_bookings`.
+Unmentioned preferences reset. This turn cannot also select or approve a booking. Ordinary
+repeats retain the existing result. Draft abandonment leaves earlier events intact; rescheduling
+and event cancellation are outside V2.
 
-Development continues in this codebase on `main`. To run the fixed V1 snapshot in a repository
-containing the release tag:
+`booking_operation` is independent of the editable draft and saved before calendar I/O. Later
+failures cannot erase it. Prompts include this operation, verified history, mock mode, and whether
+booking is enabled. A later model/decision failure with a protected operation returns its known
+backend status without accepting the failed message into history or writing again. Other model
+failures still return HTTP 503. Accepted history always saves the actual final reply.
+
+Omitting the optional `booking` dependency constructs ConversationService in read-only mode,
+stopping at `ready_to_book`; foundational tests and isolated demos use this mode. API startup
+and the evaluation runner inject BookingService. Raw calendar methods alone enforce no consent
+or clinic rules.
+
+These guarantees cover one local process sharing service instances. Same-conversation turns
+wait on a `threading.Lock`; different conversations proceed independently. The dentist lock
+covers recheck/create/verification so competing guarded requests cannot both occupy the same
+interval. This provides neither FIFO ordering, generic message deduplication, nor protection
+against independent writers. Restart or `--reload` loses state, locks, operations, and mock
+events. Offers are unreserved snapshots; there is no offer-age TTL.
+
+V2 remains ordinary Python. V3 first migrates the working flow to LangGraph, then introduces
+PostgreSQL and multi-agent orchestration. WhatsApp and deployment infrastructure remain V4.
+The public API stays `conversation_id` and `reply`. Logs contain stage/availability/booking
+metadata without patient text. Live model interpretation still needs evaluation.
+
+Development continues on `main`. Use `git switch --detach v1.0` for the completed V1 release
+in a checkout containing that tag; return with `git switch main`.
+
+## Offline complete mock chat demo
 
 ```bash
-git switch --detach v1.0
+uv run python -m scripts.try_chat_booking
 ```
 
-Return to ongoing development with `git switch main`.
+Scripted SDK responses pass through the real Claude adapter, FastAPI route, conversation
+workflow, and guarded mock. No key, network, or server is needed. Fixed fictional dates cover
+verified creation, repeats, a separate request, forced verification failure, and recovery.
+Actual output:
+
+```text
+preferences: stage=offering_slots; creates=0
+select: stage=awaiting_confirmation; creates=0
+confirm: stage=booked; creates=1
+repeat: stage=booked; creates=1
+another: stage=collecting_preferences; creates=1
+afternoon: stage=offering_slots; creates=1
+select: stage=awaiting_confirmation; creates=1
+confirm: stage=booking_unknown; creates=2
+repeat: stage=booking_unknown; creates=2
+recover: stage=booked; creates=2
+Verified demo appointments: 2
+Scripted SDK calls: 10; network calls: 0
+```
+
+Offline tests also run the real Streamlit page against FastAPI and the adapter stub, simulating
+an HTTP timeout after creation. Retrying confirmation returns the same verified reference and
+leaves one event. Scripted interpretations verify application behavior, not live model accuracy.
 
 ## Offline mock calendar demo
 
@@ -202,9 +177,8 @@ CalendarError. The existing unavailable_dentists switch applies to busy/event re
 Active created events join seeded busy intervals, so later availability searches exclude them.
 Events and repeat protection disappear when the mock instance is replaced.
 
-Chat still stops at ready_to_book and never calls these creation/retrieval methods. This demo
-does not exercise the guarded BookingService described below. Calendar creation itself does
-not enforce clinic rules or availability; the standalone service composes those checks.
+This isolated demo uses raw calendar methods. Active chat reaches them through BookingService,
+which composes consent, clinic rules, rechecks, locking, and verification.
 
 ## Offline mock write-failure demo
 
@@ -239,8 +213,8 @@ Unknown means creation may have happened. Read back with the same operation refe
 considering a retry; a read failure cannot establish that the event is absent. The mock's
 response_lost mode always stores the event internally, but callers must discover that through
 retrieval. The demo checks the exact operation, service, dentist, interval, and active status.
-Chat has no write/recovery path or booking-operation state yet; ready_to_book is still approval
-only. These simulations require no credentials, network, or running servers.
+Active chat uses these error distinctions for failure/recovery replies. These isolated simulations
+require no credentials, network, or running servers.
 
 ## Offline booking-operation verification demo
 
@@ -275,10 +249,8 @@ The rejected case has zero busy intervals; each other case has one. The demo mar
 only after a rejected first submission of a fresh operation. A later rejected retry must not
 erase an earlier unknown outcome. The schema validates record shape, including an event ID
 for verified status; authorization and transition rules remain backend workflow responsibilities.
-This verification demo owns its records; the standalone BookingService below also retains
-operations. Conversation state, chat prompts/replies, and the API are unchanged; chat still
-ends at ready_to_book without writes. Conversation serialization and chat recovery remain
-future work.
+This verification demo owns its records; BookingService also binds them to conversation state
+as described below. Active chat calls the verifier through BookingService without changing the public API.
 
 ## Offline guarded booking demo
 
@@ -297,7 +269,7 @@ Competing summary for the occupied slot: slot_unavailable
 Busy intervals in selected slot: 1
 ```
 
-The service requires ready_to_book, a proposal matching the exact selected saved offer,
+For a new write, the service requires ready_to_book, a proposal matching the exact selected saved offer,
 matching service, and answered preferences. Under one local lock for the selected dentist,
 it saves a new operation, revalidates clinic/preference rules, rechecks busy intervals,
 creates the event, and calls verify_booking_operation. AvailabilityService.is_slot_available
@@ -311,7 +283,8 @@ known result. An unknown/in-progress repeat only reads back the original operati
 submits another write, even if lookup returns no event. A rejected first write is failed;
 other calendar errors during creation are uncertain and trigger read-back. Event IDs are
 saved before verification, and unexpected later exceptions leave the operation available for
-read-only recovery. Accepted conversation state/history are never edited by this service.
+read-only recovery. Draft/history fields remain unchanged; step 5.6 adds direct operation
+bookkeeping on the canonical conversation state before calendar I/O, as described below.
 
 Pre-write results distinguish invalid_slot, slot_unavailable, and read_error. These store a
 failed operation, and repeated execution of that proposal returns failed: a fresh summary
@@ -322,9 +295,71 @@ provider write rejection. not_approved returns without a calendar call or operat
 Threaded offline tests prove overlapping proposals sharing one dentist cannot both create,
 same-proposal concurrent calls reuse one operation, and another dentist can proceed independently.
 These guarantees require one shared BookingService instance; its locks/records are in memory,
-and independent calendar writers are outside its guard. Conversation-wide replacement blocking
-after unknown outcomes and full-turn serialization remain prerequisites for chat integration.
-No startup/API/chat code calls this service yet; chat remains at ready_to_book.
+and independent calendar writers are outside its guard. Step 5.6 blocks replacement attempts
+using the bound conversation operation. Full-turn serialization is implemented separately
+in ConversationService, and callers must pass its canonical state under that turn lock.
+API startup injects this guarded service into the active chat flow.
+
+## Offline conversation serialization demo
+
+```bash
+uv run python -m scripts.try_conversation_serialization
+```
+
+This uses three threads, fictional messages, and a stub LLM. It holds the first conversation's
+model call open, submits another turn to that conversation, and allows a separate conversation
+to finish before releasing the first. Actual output:
+
+```text
+Other conversation finished while first was waiting: True
+Same-conversation prompt history lengths: [1, 3]
+Second turn received saved service: True
+Second turn received actual preceding reply: True
+```
+
+The history lengths include the new user message: the first model call sees one message; the
+second sees the preceding successful user/assistant exchange plus its new message. The saved
+assistant message is the actual backend reply. The demo requires no server, credentials, or
+network calls, and makes no calendar writes; it constructs ConversationService in read-only mode.
+
+## Offline conversation operation-binding demo
+
+```bash
+uv run python -m scripts.try_booking_operation_binding
+```
+
+Step 5.6 adds `ConversationState.booking_operation`, separately from the editable booking
+proposal/preferences. BookingService binds its operation to the accepted conversation state
+before any calendar I/O and updates that field as creation/verification progresses. It leaves
+draft/history fields unchanged. The operation is deliberately retained even if a later step
+raises: applying a stale workflow draft must not erase or downgrade a known calendar result.
+`_apply_state` therefore applies draft fields only; BookingService owns operation bookkeeping.
+
+Corrections, re-selection, refusal, abandonment, escalation, FAQs, and rejected turns retain
+the operation. `clear_booking` clears only the draft. With an in_progress/unknown binding,
+BookingService reconciles the original dentist/operation before inspecting any replacement
+draft. A missing/read-failed lookup stays unknown and cannot start another write. A verified
+binding returns its known result even after withdrawal; it cannot implicitly create another
+appointment. A failed operation permits a fresh approved proposal, while the same failed
+revision remains terminal. Result details always refer to the retained operation's proposal.
+
+The demo forces read-back failure after a fictional creation, clears the draft, proposes a
+different free time, and then restores reads. Actual output:
+
+```text
+Initial attempt: unknown
+Draft cleared; operation retained: True
+Replacement attempt: unknown; same operation: True
+Creation calls while unresolved: 1
+Recovered original appointment: True
+Total creation calls: 1
+```
+
+Refusal/abandonment replies with a retained result say that an existing appointment was not
+cancelled, or that the earlier attempt still needs verification. They do not claim that
+discarding a draft undid a calendar action. Active chat now includes the backend operation in
+model snapshots and adds the guarded outcome/new-request routing described above.
+All state/operation records remain in memory, and the demo uses no network or real calendars.
 
 ## Offline slot calculation demo
 
@@ -405,7 +440,7 @@ Open http://localhost:8501 and chat. Things to try:
 - "Quero marcar uma limpeza" (collects missing service/dentist/date/time preferences)
 - "Quero uma consulta amanhã de manhã com a Dra. Ana" (shows checked demo options)
 - "A segunda opção" (after offers: stores that exact choice and shows its summary)
-- "Sim, confirmo esses dados" (after the summary: records approval without creating an event)
+- "Sim, confirmo esses dados" (after the summary: rechecks, creates, and verifies a demo event)
 - "Não quero esse agendamento" (declines the pending summary or abandons the new-booking draft)
 - "Meu dente dói e o rosto inchou" (directs to the emergency phone, no diagnosis)
 
@@ -413,8 +448,9 @@ Restart the API to load the new startup wiring. Demo calendars start empty, so t
 are fictional; the standalone demos use their own seeded busy intervals. You can correct
 preferences and get fresh offers, or select a saved option. Replying "book option 1" selects it
 and asks for confirmation without reserving or creating anything. A subsequent clear "yes"
-can record approval of that exact summary. The response explicitly states that actual calendar
-booking is not available yet. Restart the no-reload debug API to load the new structured schema.
+can authorize that exact demo event. Success requires read-back verification. Ask explicitly for
+another separate appointment to start a fresh draft afterward. Restart the no-reload debug API
+to load the new structured schema.
 
 "New conversation" in the sidebar starts a fresh chat (a new `conversation_id`). The page only
 displays messages and calls `POST /chat`; the history lives on the server, in memory, so it is
@@ -444,7 +480,8 @@ message), `503` if Claude is unavailable or returns an unusable decision. `GET /
 reports that the local API is running; it does not check Claude availability.
 Handled search validation, no-slot, and mock-calendar read failures return `200` with an honest
 chat reply, preserve the accepted preferences, and clear old offers. They remain distinct from
-an unusable model decision, which returns `503` without changing accepted state/history.
+an unusable model decision. With no protected operation it returns `503`; with a protected
+operation it returns the recorded status without accepting the failed turn or writing again.
 
 ## Development
 
@@ -494,6 +531,19 @@ and recorded judgments, including subjective brevity findings. These are small l
 experiments, not a model ranking. The later escalation work has separate, explicit checks
 and final evidence below; earlier reports were not rewritten to reflect later fixes.
 
+## V2 mock-booking interpretation evaluations (opt-in)
+
+```bash
+uv run python -m scripts.eval_v1 --cases evals/v2-mock-booking-cases.yaml
+```
+
+The legacy runner makes paid live LLM calls while calendar writes stay in memory. The fictional
+PT/EN suite covers creation, repeats, FAQ continuity, refusal, and a separate request. It has not
+been run as part of milestone 5. Reports include actual state and stage/operation-status checks;
+any declared mismatch makes the command fail. Saved-status fallbacks mark interpretation
+unavailable. Review every reply separately; matching state checks alone are not full evaluation.
+Google integration and final release evidence remain milestones 6–7.
+
 ## LLM-based escalation
 
 Each message makes one Claude call returning `escalation` (`none`, `urgent`, or `emergency`),
@@ -508,7 +558,8 @@ patient where to seek help; nobody is automatically called or notified.
 
 Recognition is performed by Claude using the current message and history; no keyword
 matching or second classification call is used. Invalid decisions, refusal, or API failure
-produce the existing HTTP 503 response. The feature depends on Claude being available and
+produce HTTP 503 unless a protected booking supplies the status fallback described above. That
+fallback does not interpret the latest message. Recognition depends on Claude being available and
 classifying correctly. See [the design and results](docs/v1-escalation.md).
 
 Run the separate contextual escalation scenarios (14 paid calls across 12 scenarios):
@@ -529,10 +580,11 @@ context, English/Portuguese replies, and instructions attempting to suppress esc
 
 ## Known limitations
 
-- Chat reads an in-memory demonstration calendar only; no Google/real clinic calendar is
-  connected. Actual booking, rescheduling, and cancellation are unavailable; confirmation only
-  records approval of a draft. Offers and selected slots are unreserved snapshots. Selection retains the saved check time;
-  the calendar must be checked again before a future booking write. There is no offer-age TTL.
+- Chat creates and verifies in-memory demo events only; no Google/real clinic calendar is
+  connected. Rescheduling and event cancellation are unavailable. Offers are unreserved snapshots;
+  the exact selected slot is rechecked before creation. There is no offer-age TTL.
+- Single-process locks coordinate shared services only. Restarts lose all mock events and
+  operation tracking; there is no durable recovery or protection against external writers.
 - History belongs to one API process and disappears on restart. It has no length cap or
   expiration. "New conversation" changes the id; it does not delete the previous server history.
 - Escalation recognition depends on Claude and may be incorrect. The fixed templates are

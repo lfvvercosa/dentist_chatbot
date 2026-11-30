@@ -29,7 +29,9 @@ The compound's Stop button stops both processes. Pausing and continuing preserve
 
 ## First message
 
-In `app/services/conversation.py`, click the gutter to add breakpoints on these statements:
+In `app/services/conversation.py`, click the gutter to add breakpoints on these statements
+inside `_process_turn`. `handle_message` first obtains that conversation's lock and then calls
+this method. Concurrent turns for the same conversation wait until the current turn completes.
 
 | Statement | What is available when paused there |
 |---|---|
@@ -77,18 +79,44 @@ highlighted statement and the relevant proposal/stage when asking for help with 
 | `AvailabilityService.find_slots` | Exact candidates calculated through the mock calendar |
 | `resolve_slot_selection` | Lookup of a saved option without another calendar read |
 | `resolve_confirmation` | Match consent to the pre-turn proposal ID, exact future slot, and stage |
-| `_apply_state` | Apply the proposed successful fields before saving history |
+| `_apply_state` | Apply successful draft fields before history; retain independent operation bookkeeping |
+| `BookingTurnService.complete` | Run the authorized action and choose the actual backend outcome reply |
+| `BookingService.execute` | Dentist lock, operation registration, exact recheck, create once, and verify |
+| `verify_booking_operation` | Read back the saved operation and compare exact active event details |
 
-The mock is the active calendar; there are no Google calls or booking writes. Debugger variable
-inspection lets you see replies without adding patient text to application logs.
+The mock is the active calendar. Chat can create in-memory demo events; it makes no Google
+calls. Variable inspection shows replies without adding patient text to application logs.
 
 After selecting an option, inspect `state.booking_proposal` and `state.stage` at the final
 breakpoint. The proposal holds the selected slot and its server-generated summary ID; the
 stage is `awaiting_confirmation`. In the following request, `result.confirmation_update` can
-refer to that ID. A matching clear approval moves to `ready_to_book`, while the actual reply
-says that nothing is booked yet. Repeated approval retains the ID. Changing a preference
-clears the proposal, and a new selection creates a new ID. "No" to the summary or explicit
-whole-request abandonment clears the draft. Restart the no-reload API after loading this code.
+refer to that ID. A matching clear approval moves internally to `ready_to_book`; then
+`BookingTurnService.complete` calls guarded creation/read-back. Place a breakpoint on
+`execution = self._booking.execute(state)` to observe this boundary. On verified success,
+the final stage is `booked`, the reply contains a demo reference, and the editable draft is
+cleared. Repeated booking turns return the retained result without another create. Changing
+preferences before approval clears the proposal; a new selection creates a new ID. "No" to
+the summary or explicit whole-request abandonment clears the draft without cancelling an event.
+Restart the no-reload API after loading this code.
+
+`state.booking_operation` is separate from that editable draft. Inspect it before calendar
+I/O and after verification: it retains the operation UUID, exact proposal, status, and any
+known event ID. A failed read-back enters `booking_unknown`; later booking/status turns only
+retrieve that original operation. A stale occupied slot produces fresh offers requiring a
+new selection/confirmation. The offline `scripts.try_chat_booking` demo forces verification
+failure and recovers with the same reference and no extra write.
+
+To start another appointment after verified success, explicitly ask for a separate booking.
+Inspect `result.booking_request_update`: action=new must reference the current verified
+operation UUID. `outcome.start_new_booking` triggers archival to `state.completed_bookings`
+after new preferences validate. It starts a new draft without approving anything in that turn.
+Unknown results cannot take this transition. Earlier events remain intact.
+
+If a later model/decision fails while a protected operation exists, the service returns its
+recorded status without accepting the latest message into history or making new calendar
+calls. Break on `interpretation_failure_reply` to inspect that fallback. With no protected
+operation, unusable model output still follows the HTTP 503 path below. Live model interpretation
+is separate from the offline tests; the app still makes one model call per incoming message.
 
 VS Code documents the [Python debugger](https://code.visualstudio.com/docs/python/debugging)
 and [compound launch configurations](https://code.visualstudio.com/docs/debugtest/debugging-configuration#_compound-launch-configurations).
