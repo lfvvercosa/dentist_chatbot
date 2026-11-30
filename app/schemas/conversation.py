@@ -13,6 +13,7 @@ from app.schemas.appointment import (
     DentistPreference,
     TimePreference,
 )
+from app.schemas.booking import BookingOperation
 
 ConversationStage = Literal[
     "chatting", "collecting_preferences", "offering_slots", "awaiting_confirmation", "ready_to_book"
@@ -34,3 +35,5 @@ class ConversationState(BaseModel):
     slots_checked_at: AwareDatetime | None = None
     selected_slot: AppointmentSlot | None = None
     booking_proposal: BookingProposal | None = None
+    # Calendar-side-effect bookkeeping survives draft corrections/withdrawal/escalation.
+    booking_operation: BookingOperation | None = None

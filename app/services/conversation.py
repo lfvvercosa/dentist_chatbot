@@ -88,7 +88,11 @@ class ConversationService:
 
 
 def _apply_state(state: ConversationState, proposed: ConversationState) -> None:
-    """Commit workflow fields in place, preserving the existing state/history object identity."""
+    """Commit draft fields/history identity; calendar-operation bookkeeping is independent.
+
+    BookingService binds operations directly to accepted state before I/O. A detached draft
+    must never restore an older operation snapshot or erase a write attempt on successful apply.
+    """
     if state is proposed:
         return
     state.stage = proposed.stage

@@ -127,7 +127,7 @@ def setup_booking(clinic_config):
     return service, calendar, clock
 
 
-def test_approved_booking_rechecks_creates_verifies_and_does_not_edit_accepted_state(setup_booking):
+def test_approved_booking_binds_operation_without_editing_draft_or_history(setup_booking):
     service, calendar, _ = setup_booking
     state = approved_state()
     before = state.model_dump()
@@ -139,6 +139,8 @@ def test_approved_booking_rechecks_creates_verifies_and_does_not_edit_accepted_s
     assert calendar.busy_reads == [("ana", state.selected_slot.interval)]
     assert calendar.creates == [(result.operation.operation_id, state.selected_slot)]
     assert calendar.event_reads == [("ana", result.operation.operation_id)]
+    assert state.booking_operation == result.operation
+    before["booking_operation"] = result.operation.model_dump()
     assert state.model_dump() == before
 
 

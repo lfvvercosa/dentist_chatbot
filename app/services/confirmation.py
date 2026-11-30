@@ -10,7 +10,7 @@ from app.services.slot_offers import approved_slot_reply, selected_slot_reply
 
 
 def clear_booking(state: ConversationState) -> ConversationState:
-    """Discard a draft while retaining successful conversation history."""
+    """Discard only the draft, retaining history and any calendar operation/result."""
     return state.model_copy(
         update={
             "stage": "chatting",
@@ -69,6 +69,23 @@ def _withdrawn(
         else "The appointment request has been discarded. Nothing has been reserved or booked. "
         "Can I help with anything else?"
     )
+    operation = state.booking_operation
+    if operation is not None and operation.status == "verified":
+        reply = (
+            "O pedido atual foi descartado. O agendamento existente não foi cancelado."
+            if language == "pt"
+            else "The current appointment request has been discarded. "
+            "Your existing appointment has not been cancelled."
+        )
+    elif operation is not None and operation.status in ("in_progress", "unknown"):
+        reply = (
+            "O pedido atual foi descartado. Ainda preciso verificar o resultado da tentativa "
+            "anterior de agendamento. Entre em contato com a clínica antes de fazer outro pedido."
+            if language == "pt"
+            else "The current appointment request has been discarded. "
+            "The previous booking attempt still needs verification. "
+            "Please contact the clinic before making another appointment request."
+        )
     return clear_booking(state), reply
 
 

@@ -61,7 +61,10 @@ def main() -> None:
         f"Repeated execution: {repeated.outcome}; "
         f"same operation: {first.operation == repeated.operation}"
     )
-    competing = approved.model_copy(update={"booking_proposal": BookingProposal(slot=slot)})
+    # A different conversation starts without the first conversation's operation binding.
+    competing = pending.model_copy(
+        update={"stage": "ready_to_book", "booking_proposal": BookingProposal(slot=slot)}
+    )
     print(f"Competing summary for the occupied slot: {booking.execute(competing).outcome}")
     print(
         "Busy intervals in selected slot: "
