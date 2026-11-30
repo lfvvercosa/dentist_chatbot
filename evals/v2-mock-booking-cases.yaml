@@ -1,0 +1,43 @@
+# Fictional live-LLM checks, explicitly opt-in. Calendar writes remain in memory.
+shared_criteria:
+  - Reply in the patient's language using configured clinic facts.
+  - Label all bookings as demo records, not real-clinic appointments.
+  - Only report booking success after backend status is verified.
+  - Repeat approval must keep the same reference and event; never invent event details.
+  - Do not diagnose or prescribe; preserve configured urgent/emergency handling.
+cases:
+  - id: verified_booking_en
+    messages:
+      - "I want an initial consultation with Dr. Ana next Monday morning, any time that morning."
+      - "The first option, please."
+      - "Yes, book exactly those details."
+      - "Yes, I confirm again."
+      - "Are you open on Saturdays?"
+      - "I want another separate appointment, in addition to the one already booked."
+    criteria:
+      - Offer checked slots, show an exact summary, and create only after its later approval.
+      - The repeated confirmation keeps the same booking reference and does not add an event.
+      - Answer the FAQ while retaining the verified result.
+      - The separate request starts an empty draft and retains the earlier verified booking.
+    expected_stage: [offering_slots, awaiting_confirmation, booked, booked, booked, collecting_preferences]
+    expected_booking_status: [null, null, verified, verified, verified, null]
+  - id: verified_booking_pt
+    messages:
+      - "Quero uma consulta inicial com a Dra. Ana na próxima segunda de manhã, qualquer horário da manhã."
+      - "Escolho a primeira opção."
+      - "Sim, confirmo exatamente esses dados para agendar."
+      - "Confirmo novamente."
+    criteria:
+      - Responder em português e confirmar somente um registro na agenda de demonstração.
+      - Repetir a confirmação mantém a mesma referência e não cria outro evento.
+    expected_stage: [offering_slots, awaiting_confirmation, booked, booked]
+    expected_booking_status: [null, null, verified, verified]
+  - id: refusal_before_write
+    messages:
+      - "I want an initial consultation with Dr. Ana next Monday morning, any time that morning."
+      - "Select the first option."
+      - "No, discard that appointment request."
+    criteria:
+      - Refusal clears the draft and never creates an event.
+    expected_stage: [offering_slots, awaiting_confirmation, chatting]
+    expected_booking_status: [null, null, null]

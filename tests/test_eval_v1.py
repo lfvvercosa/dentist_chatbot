@@ -1,8 +1,10 @@
 """Evaluation plumbing tests use FakeLLM; importing the runner makes no live calls."""
 
 import json
+from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from app.llm.client import ChatMessage, LLMError
@@ -183,6 +185,7 @@ def test_escalation_check_compares_the_model_decision_with_expected_level(
         "booking_answer": None,
         "slot_update": None,
         "confirmation_update": None,
+        "booking_request_update": None,
     }
     assert match["turns"][0]["reply"] == escalation_service.reply("urgent", "pt")
     assert match["review"]["verdict"] == "pending"  # Classification check is not full review.
@@ -196,6 +199,92 @@ def test_expected_escalation_requires_one_level_per_turn():
             criteria=["Escalate"],
             expected_escalation=["none"],
         )
+
+
+@pytest.mark.parametrize("field", ["expected_stage", "expected_booking_status"])
+def test_booking_expectations_require_one_entry_per_turn(field):
+    with pytest.raises(ValidationError, match="one entry per message"):
+        value = "booked" if field == "expected_stage" else None
+        EvalCase(id="incomplete", messages=["One", "Two"], criteria=["Book"], **{field: [value]})
+
+
+def test_live_mock_booking_scenarios_validate_offline():
+    path = Path(__file__).resolve().parents[1] / "evals" / "v2-mock-booking-cases.yaml"
+    suite = EvalSuite.model_validate(yaml.safe_load(path.read_text()))
+    assert len(suite.cases) == 3
+    assert all(case.expected_stage and case.expected_booking_status for case in suite.cases)
+
+
+def test_evaluation_records_actual_verified_state_and_reports_model_failure_fallback():
+    from scripts.try_chat_booking import build_demo
+
+    service, calendar, _ = build_demo()
+    llm = RecordingLLM(service._llm)
+    service._llm = llm
+    original_generate = llm.delegate.generate
+
+    def respond(system, messages):
+        if messages[-1].content == "fail":
+            raise LLMError("offline model unavailable")
+        return original_generate(system, messages)
+
+    llm.delegate.generate = respond
+    report = run_case(
+        EvalCase(
+            id="verified",
+            messages=["preferences", "select", "confirm", "repeat", "fail"],
+            criteria=["Exactly one verified event"],
+            expected_stage=[
+                "offering_slots",
+                "awaiting_confirmation",
+                "booked",
+                "booked",
+                "booked",
+            ],
+            expected_booking_status=[None, None, "verified", "verified", "verified"],
+        ),
+        service,
+        llm,
+    )
+    assert report["execution_status"] == "completed" and calendar.creates == 1
+    assert all(turn["stage_check"]["passed"] for turn in report["turns"])
+    assert all(turn["booking_check"]["passed"] for turn in report["turns"])
+    assert report["turns"][-1]["interpretation_unavailable"] is True
+    assert all(not turn["interpretation_unavailable"] for turn in report["turns"][:-1])
+    operation = report["turns"][2]["state"]["booking_operation"]
+    assert operation["status"] == "verified" and operation["event_id"]
+    assert report["turns"][-1]["state"]["booking_operation"] == operation
+    json.dumps(report)
+
+
+@pytest.mark.parametrize(
+    "field, expected", [("expected_stage", "booked"), ("expected_booking_status", "verified")]
+)
+def test_runner_exits_with_failure_on_booking_expectation_mismatch(
+    fake_llm, monkeypatch, tmp_path, field, expected
+):
+    from scripts import eval_v1
+
+    cases = tmp_path / "cases.yaml"
+    output = tmp_path / "result.json"
+    cases.write_text(
+        yaml.safe_dump(
+            {
+                "shared_criteria": ["Respond"],
+                "cases": [
+                    {
+                        "id": "mismatch",
+                        "messages": ["Hello"],
+                        "criteria": ["Check"],
+                        field: [expected],
+                    }
+                ],
+            }
+        )
+    )
+    monkeypatch.setattr(eval_v1, "build_claude_client", lambda settings: fake_llm)
+    monkeypatch.setattr("sys.argv", ["eval_v1", "--cases", str(cases), "--output", str(output)])
+    assert eval_v1.main() == 1
 
 
 def test_service_update_is_saved_as_json_serializable_evaluation_evidence(

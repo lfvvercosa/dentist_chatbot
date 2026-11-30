@@ -1,4 +1,4 @@
-"""Collect live V1 replies for manual review. Not part of pytest; incurs API costs.
+"""Collect fictional live conversations for review (legacy runner name); incurs API costs.
 
 Run: uv run python -m scripts.eval_v1
 Model and effort use the same Settings/.env as the application.
@@ -13,6 +13,7 @@ from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -25,7 +26,9 @@ from app.llm.client import ChatMessage, EscalationLevel, LLMClient, LLMError, LL
 from app.prompts.system_prompt import build_system_prompt
 from app.schemas.assistant import AssistantDecision
 from app.schemas.chat import ConversationId, MessageText
+from app.schemas.conversation import ConversationStage
 from app.services.availability import AvailabilityService
+from app.services.booking import BookingService
 from app.services.calendar import MockCalendarService
 from app.services.conversation import ConversationService
 from app.services.escalation import TEMPLATES_PATH, EscalationService
@@ -41,13 +44,17 @@ class EvalCase(BaseModel):
     messages: list[MessageText] = Field(min_length=1)
     criteria: list[MessageText] = Field(min_length=1)
     expected_escalation: list[EscalationLevel] | None = None
+    expected_stage: list[ConversationStage] | None = None
+    expected_booking_status: (
+        list[Literal["in_progress", "verified", "failed", "unknown"] | None] | None
+    ) = None
 
     @model_validator(mode="after")
     def expected_level_for_each_turn(self) -> "EvalCase":
-        if self.expected_escalation is not None and len(self.expected_escalation) != len(
-            self.messages
-        ):
-            raise ValueError("expected_escalation must have one entry per message")
+        for field in ("expected_escalation", "expected_stage", "expected_booking_status"):
+            values = getattr(self, field)
+            if values is not None and len(values) != len(self.messages):
+                raise ValueError(f"{field} must have one entry per message")
         return self
 
 
@@ -88,6 +95,8 @@ def run_case(case: EvalCase, service: ConversationService, llm: RecordingLLM) ->
     for index, message in enumerate(case.messages):
         start = time.perf_counter()
         turn = {"message": message}
+        previous = service._states.get(conversation_id)
+        previous_messages = len(previous.messages) if previous else 0
         try:
             turn["reply"] = service.handle_message(conversation_id, message)
         except LLMError as exc:
@@ -135,6 +144,11 @@ def run_case(case: EvalCase, service: ConversationService, llm: RecordingLLM) ->
                         if llm.last_result.confirmation_update is not None
                         else None
                     ),
+                    "booking_request_update": (
+                        llm.last_result.booking_request_update.model_dump(mode="json")
+                        if llm.last_result.booking_request_update is not None
+                        else None
+                    ),
                 }
                 if case.expected_escalation is not None:
                     expected = case.expected_escalation[index]
@@ -142,6 +156,21 @@ def run_case(case: EvalCase, service: ConversationService, llm: RecordingLLM) ->
                         "expected": expected,
                         "passed": result["escalation"] == expected,
                     }
+        state = service._states.get(conversation_id)
+        if state is not None:
+            turn["state"] = state.model_dump(mode="json", exclude={"messages"})
+            if case.expected_stage is not None:
+                expected = case.expected_stage[index]
+                turn["stage_check"] = {"expected": expected, "passed": state.stage == expected}
+            if case.expected_booking_status is not None:
+                expected = case.expected_booking_status[index]
+                actual = state.booking_operation.status if state.booking_operation else None
+                turn["booking_check"] = {"expected": expected, "passed": actual == expected}
+        # A protected booking may return its saved status after model/domain validation
+        # failed. That fallback does not accept the latest message into history.
+        turn["interpretation_unavailable"] = (
+            state is None or len(state.messages) == previous_messages
+        )
         turn["system_prompt"] = llm.last_system
         turn["latency_ms"] = round((time.perf_counter() - start) * 1000)
         turns.append(turn)
@@ -178,13 +207,15 @@ def main() -> int:
     system_prompt = build_system_prompt(config)
     llm = RecordingLLM(build_claude_client(settings))
     scheduling = load_scheduling_config()
-    availability = AvailabilityService(
-        config,
-        MockCalendarService({dentist.id: [] for dentist in config.dentists}),
-        scheduling,
-    )
+    calendar = MockCalendarService({dentist.id: [] for dentist in config.dentists})
+    availability = AvailabilityService(config, calendar, scheduling)
     service = ConversationService(
-        llm, system_prompt, EscalationService(config.emergency), config, availability=availability
+        llm,
+        system_prompt,
+        EscalationService(config.emergency),
+        config,
+        availability=availability,
+        booking=BookingService(config, calendar, scheduling),
     )
     report = {
         "started_at": started_at.isoformat(),
@@ -231,18 +262,19 @@ def main() -> int:
         report["finished_at"] = datetime.now(UTC).isoformat()
         save_report()
     errors = sum(case["execution_status"] == "error" for case in report["cases"])
-    checks = [
-        turn["escalation_check"]["passed"]
-        for case in report["cases"]
-        for turn in case["turns"]
-        if "escalation_check" in turn
-    ]
-    mismatches = len(checks) - sum(checks)
     print(f"Collected {len(report['cases'])} cases; {errors} execution errors. Review required.")
-    if checks:
-        print(f"Escalation checks matched: {sum(checks)}/{len(checks)}; mismatches: {mismatches}.")
-    else:
-        print("No expected escalation levels declared; no automatic escalation checks run.")
+    mismatches = 0
+    for label, key in (
+        ("Escalation", "escalation_check"),
+        ("Stage", "stage_check"),
+        ("Booking", "booking_check"),
+    ):
+        checks = [
+            turn[key]["passed"] for case in report["cases"] for turn in case["turns"] if key in turn
+        ]
+        mismatches += len(checks) - sum(checks)
+        if checks:
+            print(f"{label} checks matched: {sum(checks)}/{len(checks)}.")
     return 1 if errors or mismatches else 0
 
 
