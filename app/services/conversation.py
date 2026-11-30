@@ -5,6 +5,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from threading import Lock
 from zoneinfo import ZoneInfo
 
 from app.core.clinic_config import ClinicConfig
@@ -19,7 +20,12 @@ logger = logging.getLogger(__name__)
 
 
 class ConversationService:
-    """Owns per-conversation state/history in memory; durable storage is planned for V3."""
+    """Owns in-memory state/history and serializes complete turns per conversation.
+
+    Locks are retained for the same lifetime as state. Different conversation IDs may run
+    independently. This coordinates only callers sharing this service instance; durable
+    storage and multi-process coordination remain outside V2's local runtime.
+    """
 
     def __init__(
         self,
@@ -37,8 +43,18 @@ class ConversationService:
         self._timezone = ZoneInfo(clinic.timezone)
         self._clock = clock or _utc_now
         self._states: dict[str, ConversationState] = {}
+        self._turn_locks = {}
+        self._lock_registry_guard = Lock()
 
     def handle_message(self, conversation_id: str, message: str) -> str:
+        # Hold the registry guard only while obtaining a shared lock, never during a turn.
+        with self._lock_registry_guard:
+            guard = self._turn_locks.setdefault(conversation_id, Lock())
+        with guard:
+            return self._process_turn(conversation_id, message)
+
+    def _process_turn(self, conversation_id: str, message: str) -> str:
+        """Capture time/state only after acquiring this conversation's turn lock."""
         request_id = uuid.uuid4().hex
         state = self._states.setdefault(conversation_id, ConversationState())
         user_message = ChatMessage("user", message)
