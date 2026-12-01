@@ -629,12 +629,13 @@ and final evidence below; earlier reports were not rewritten to reflect later fi
 uv run python -m scripts.eval_v1 --cases evals/v2-mock-booking-cases.yaml
 ```
 
-The legacy runner makes paid live LLM calls while calendar writes stay in memory. The fictional
-PT/EN suite covers creation, repeats, FAQ continuity, refusal, and a separate request. It has not
-been run as part of milestone 5. Reports include actual state and stage/operation-status checks;
-any declared mismatch makes the command fail. Saved-status fallbacks mark interpretation
-unavailable. Review every reply separately; matching state checks alone are not full evaluation.
-Google integration and final release evidence remain milestones 6–7.
+The runner makes paid live LLM calls against 42 fictional turns in English and Portuguese.
+Each case uses a fresh mock calendar and a fixed clinic clock. Cases cover booking, repeats,
+refusal, time corrections, unavailable and ambiguous dates, incompatible dentists, emergency
+handling, and verified cancellation. The report checks accepted preferences, workflow state,
+booking and cancellation status, operation identity across turns, and actual calendar write
+counts. A mismatch or an unavailable interpretation makes the runner fail. Review the
+transcripts against the functional criteria as well.
 
 ## LLM-based escalation
 
