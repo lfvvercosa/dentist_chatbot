@@ -1,9 +1,8 @@
 """Chat page: a thin client of the FastAPI backend. Run with:
 uv run streamlit run frontend/streamlit_app.py
 
-It only displays messages and calls POST /chat. The server keeps the conversation history,
-so each request carries just the conversation id and the new message. It never imports `app`:
-like WhatsApp later, it talks to the backend through the HTTP contract only.
+It displays messages and calls POST /chat. The server keeps the conversation history.
+The optional Google setup session is sent as a header to the same local backend.
 """
 
 import os
@@ -29,10 +28,14 @@ def start_new_conversation() -> None:
 
 
 def ask_backend(conversation_id: str, message: str) -> str:
+    options = {}
+    if session_id := st.session_state.get("calendar_session"):
+        options["headers"] = {"X-Calendar-Session": session_id}
     response = httpx2.post(
         f"{API_URL}/chat",
         json={"conversation_id": conversation_id, "message": message},
         timeout=TIMEOUT_SECONDS,
+        **options,
     )
     response.raise_for_status()
     return response.json()["reply"]
@@ -62,7 +65,14 @@ if text := st.chat_input("Type your message", max_chars=MAX_MESSAGE_CHARS):
     except httpx2.RequestError:
         st.error(f"Could not reach the API at {API_URL}. Is it running?")
     except httpx2.HTTPStatusError as exc:
-        st.error(f"The assistant could not answer (HTTP {exc.response.status_code}). Try again.")
+        if exc.response.status_code == 409:
+            st.error(
+                "Open Google Calendar from the sidebar and connect in this tab to test booking."
+            )
+        else:
+            st.error(
+                f"The assistant could not answer (HTTP {exc.response.status_code}). Try again."
+            )
     else:
         # Saved only on success, like the server: a failed question is not kept.
         st.session_state.messages += [
