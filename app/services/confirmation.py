@@ -40,7 +40,6 @@ def withdraw_booking(
         return None
     bound_decline = (
         update.action == "decline"
-        and result.intent == "booking"
         and state.stage in ("awaiting_confirmation", "ready_to_book")
         and state.booking_proposal is not None
         and update.proposal_id == state.booking_proposal.proposal_id
@@ -52,6 +51,7 @@ def withdraw_booking(
                 result.date_update,
                 result.time_update,
                 result.slot_update,
+                result.booking_request_update,
             )
         )
     )

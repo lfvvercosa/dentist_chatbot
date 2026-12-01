@@ -189,13 +189,16 @@ def test_approval_requires_future_matching_slot_and_awaiting_stage(pending, fake
 
 @pytest.mark.parametrize("language", ["pt", "en"])
 @pytest.mark.parametrize("expired", [False, True])
+@pytest.mark.parametrize("intent", ["booking", "other"])
 def test_bound_refusal_discards_draft_even_after_expiry_and_preserves_history(
-    pending, fake_llm, language, expired
+    pending, fake_llm, language, expired, intent
 ):
     service, calendar, clock = pending
     state = service._states["one"]
     history = list(state.messages)
+    proposal_id = state.booking_proposal.proposal_id
     fake_llm.language = language
+    fake_llm.intent = intent
     respond(fake_llm, state, "decline")
     if expired:
         clock[0] = datetime(2026, 11, 21, 12, tzinfo=ZoneInfo("America/Sao_Paulo"))
@@ -206,6 +209,10 @@ def test_bound_refusal_discards_draft_even_after_expiry_and_preserves_history(
     assert state.date_preference is None and state.time_preference is None
     assert state.candidate_slots == [] and state.slots_checked_at is None
     assert state.messages[:-2] == history and state.messages[-1].content == reply
+    fake_llm.intent = "booking"
+    respond(fake_llm, state, "confirm", proposal_id)
+    service.handle_message("one", "Yes to the earlier appointment")
+    assert state.booking_proposal is None and state.booking_operation is None
     assert calendar.reads == 1
 
 
