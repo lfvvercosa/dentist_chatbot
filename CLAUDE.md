@@ -7,7 +7,7 @@ Guidance for Claude when working in this repository.
 Dental clinic AI assistant for a **fictional** clinic ("Big Smile Clinic"), built as four incremental versions in **one repo**, each tagged (`v1.0` … `v4.0`) and runnable on its own.
 
 - **Read first:** `documents/01_PROJECT_CONTEXT.md`, `documents/02_FOUR_VERSION_ROADMAP.md`, `documents/03_ARCHITECTURE_AND_LLM_HANDOFF.md`.
-- **Current release:** V1 at `v1.0`; see `docs/v1-scope.md`. V2 has guarded mock and Google test booking, cancellation, and active-event recovery. See `docs/v2-scope.md` for current evidence and release checks.
+- **Current release is V2 (`v2.0`).** It has guarded mock and Google test booking, cancellation, and active-event recovery. See `docs/v2-scope.md` for acceptance evidence and `docs/v2-evaluation.md` for the bilingual live evaluation. V1 remains available at `v1.0`.
 - V2 uses explicit typed conversation state and ordinary Python scheduling functions. LangGraph, PostgreSQL, and multi-agent orchestration are V3; introduce them in that order. WhatsApp, Redis, Celery, Docker and AWS are V4.
 
 ## How to work with the developer

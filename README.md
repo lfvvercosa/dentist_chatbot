@@ -4,25 +4,24 @@ A conversational assistant for a (fictional) dental clinic, built in four increm
 
 Planning documents live in [documents/](documents/). Per-version scope and decisions live in [docs/](docs/).
 
-## Current release: V1 (`v1.0`)
+## Current release: V2 (`v2.0`)
 
-A browser chat (Streamlit) that talks to a FastAPI backend, which asks Claude for each reply.
-The assistant answers clinic questions only from [config/clinic.yaml](config/clinic.yaml),
-collects appointment requests (it cannot book yet), and points urgent symptoms to professional
-care. Claude returns an explicit escalation decision; the backend selects the appropriate
-configured guidance. It replies in Portuguese or English, matching the patient.
+A Streamlit chat backed by FastAPI and Claude answers clinic questions from
+[config/clinic.yaml](config/clinic.yaml), handles demo booking and cancellation, and directs
+patients with urgent symptoms to professional care. The backend uses Claude's escalation
+decision to select the configured guidance. The assistant replies in Portuguese or English,
+matching the patient.
 
 ```
 Streamlit  →  FastAPI /chat  →  ConversationService  →  Claude
 (display)     (HTTP only)       (history, logging)      (LLM)
 ```
 
-See [docs/v1-scope.md](docs/v1-scope.md) for the completed checklist and
-[docs/v1-decisions.md](docs/v1-decisions.md) for design choices, lessons, and limitations.
-
-V2 implements guarded booking and cancellation in chat, with mock calendars by default
-and dedicated Google test calendars as an opt-in. See [the scope and implementation
-record](docs/v2-scope.md) and [V2 decisions](docs/v2-decisions.md).
+V2 uses mock calendars by default. Local developers can opt in to dedicated Google test
+calendars. See the [V2 scope and acceptance checklist](docs/v2-scope.md),
+[V2 decisions](docs/v2-decisions.md), and [live English and Portuguese results](docs/v2-evaluation.md).
+The original FAQ and appointment-request chatbot remains available at `v1.0`.
+See the [V1 scope](docs/v1-scope.md) and [V1 decisions](docs/v1-decisions.md).
 
 The active app collects service, dentist, date/range, and time preferences, calculates checked
 demo options, and stores an exact selection. Python validates IDs, eligibility, hours, duration,
@@ -89,9 +88,9 @@ events. Offers are unreserved snapshots; there is no offer-age TTL.
 V2 remains ordinary Python. V3 first migrates the working flow to LangGraph, then introduces
 PostgreSQL and multi-agent orchestration. WhatsApp and deployment infrastructure remain V4.
 The public API stays `conversation_id` and `reply`. Logs contain stage/availability/booking
-metadata without patient text. Live model interpretation still needs evaluation.
+metadata without patient text.
 
-Development continues on `main`. Use `git switch --detach v1.0` for the completed V1 release
+Development continues on `main`. Use `git switch --detach v2.0` for the completed V2 release
 in a checkout containing that tag; return with `git switch main`.
 
 ## Offline complete mock chat demo
@@ -635,7 +634,8 @@ refusal, time corrections, unavailable and ambiguous dates, incompatible dentist
 handling, and verified cancellation. The report checks accepted preferences, workflow state,
 booking and cancellation status, operation identity across turns, and actual calendar write
 counts. A mismatch or an unavailable interpretation makes the runner fail. Review the
-transcripts against the functional criteria as well.
+transcripts against the functional criteria as well. The [V2 release review](docs/v2-evaluation.md)
+records the automated results and functional transcript review for all nine cases.
 
 ## LLM-based escalation
 

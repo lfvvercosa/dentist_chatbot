@@ -1,8 +1,8 @@
 # V2 — Scheduling Scope and Acceptance Checklist
 
-**Status: V2 in progress, not complete.** Confirmed on 2026-11-16: implement scheduling in
-ordinary Python in V2; introduce LangGraph at the start of V3, followed by PostgreSQL and
-multi-agent orchestration. This restores the sequence in the roadmap, project context,
+**V2 is complete at `v2.0` with package and API version `2.0.0`.** The November 16 decision
+kept scheduling in ordinary Python for V2. V3 introduces LangGraph first, followed by PostgreSQL
+and multi-agent orchestration. This restores the sequence in the roadmap, project context,
 architecture handoff, README, CLAUDE.md, and V1 decisions. It supersedes the LangGraph-in-V2
 proposal recorded in `c2708cc`; that proposal did not add any application functionality.
 
@@ -20,7 +20,7 @@ proposal recorded in `c2708cc`; that proposal did not add any application functi
   actual Streamlit retry after a lost HTTP reply, competing threads, stale availability,
   lost creation responses, unreadable/mismatched verification, repeated approval, and new drafts.
   `scripts.try_chat_booking` demonstrates two verified demo events with uncertain-result recovery
-  and no network. Offline PT/EN decisions are scripted; live interpretation is not evaluated yet.
+  and no network. Offline PT/EN decisions are scripted. Milestone 7 adds live interpretation evidence.
   Milestone 5 verification: **730 offline tests**, Ruff lint/format, whitespace checks, and the
   complete mock-chat demo pass.
 - **Milestone 6 live verified:** the Streamlit setup page connects to Google using desktop-browser
@@ -31,10 +31,13 @@ proposal recorded in `c2708cc`; that proposal did not add any application functi
   wired through Streamlit, FastAPI, and the existing BookingService. Offline tests exercise
   that route with Google and Claude stubbed. The first guarded live booking was verified
   in chat and found on the assigned Google test calendar. Cancellation advanced to a separate
-  confirmation flow, and a live read recovered the existing booking after a restart.
+  confirmation flow. A live read recovered an existing booking after a restart, and a later
+  live Streamlit run verified cancellation of a separate booking.
   **753 offline tests**, Ruff lint and formatting, and whitespace checks pass.
-- **Remaining:** milestone 7 covers final live interpretation evidence, clean-checkout
-  verification, and the V2 release.
+- **Milestone 7 complete.** The [live evaluation](v2-evaluation.md) passed all nine fictional
+  English and Portuguese scenarios after fixing how the workflow handles a refusal of the
+  exact pending booking. A clean checkout passed **761 offline tests**, Ruff lint and formatting,
+  API and Streamlit smoke checks, and the scripted end-to-end mock booking demo.
 
 The dated foundation sections below describe behavior at each implementation slice, including
 historical read-only stages. **The current milestone-5 section supersedes their pending-work
@@ -43,8 +46,8 @@ read-only construction for foundational tests/demos. The evaluation runner and d
 mock calendars. Google mode requires an authorized setup session header and uses the same
 chat request and response bodies.
 
-V1 remains the completed release tagged `v1.0` at `50cc705`, with package/API versions
-`1.0.0` and 64 release tests. Committing V2 work does not complete or release V2.
+V1 remains available at `v1.0` (`50cc705`), with package and API version `1.0.0`
+and 64 release tests.
 
 ## Goal
 
@@ -1248,7 +1251,8 @@ The developer completed a fresh live Streamlit booking and cancellation check on
 The backend recorded one verified creation for the conversation, a follow-up with no booking
 write, and a verified cancellation. A separate Google read found a single app-created event
 on Bruno’s test calendar for December 2 at 10:00 (`America/Sao_Paulo`), with status
-`cancelled`. The developer reported the repeat-confirmation check worked.
+`cancelled`. A free/busy query returned no busy intervals over its former 10:00–10:30 slot.
+The developer reported the repeat-confirmation check worked.
 
 ## Out of scope
 
@@ -1295,27 +1299,25 @@ step, explain its request/data flow, verify it, and stop for review.
    backend outcomes/model context, explicit separate requests, and guarded chat booking/recovery.
    Offline HTTP/adapter and actual Streamlit lost-reply retry checks pass. Live interpretation
    evaluation and Google checks remain in the following milestones.
-6. Add Google test-calendar authorization and read-only availability, then enable the same
-   confirmed/verified write path and run opt-in integration checks.
-7. Record fictional end-to-end evaluations, decisions, limitations, and setup; verify a clean
-   checkout before a separately authorized V2 release/tag.
-
-No commits, pushes, or release tags are authorized by this plan.
+6. **Complete:** Google authorization and live availability on dedicated test calendars,
+   followed by confirmed booking, cancellation, and recovery of an existing event after restart.
+7. **Complete:** fictional end-to-end evaluations, decisions, limitations, setup, and
+   clean-checkout verification for the annotated V2 tag.
 
 ## Acceptance checklist
 
-Checked items below have offline mock evidence. Unchecked release items still require their
-remaining implementation or live/manual evaluation; mock completion does not release V2.
+Evidence includes offline tests, the [live model evaluation](v2-evaluation.md) with mock
+calendars, and the [live Google test-calendar checks](#google-calendar-phase).
 
-- [ ] Streamlit and the existing chat/health API remain usable; FAQs, language, conversation
+- [x] Streamlit and the existing chat/health API remain usable; FAQs, language, conversation
   isolation, new-conversation behavior, and configured escalation continue working.
-- [ ] Typed conversation state persists between turns in the same process without LangGraph
+- [x] Typed conversation state persists between turns in the same process without LangGraph
   or graph checkpoints; restart limitations are demonstrated and documented.
-- [ ] Python workflow transitions preserve service updates, state context, FAQ/escalation behavior,
+- [x] Python workflow transitions preserve service updates, state context, FAQ/escalation behavior,
   isolation, and accepted-state preservation after failed turns.
-- [ ] Preferences are extracted and corrected in Portuguese and English; ambiguous dates,
+- [x] Preferences are extracted and corrected in Portuguese and English; ambiguous dates,
   missing details, unsupported services, and incompatible dentists get clarification.
-- [ ] Only future, non-overlapping slots fitting configured hours, duration, and dentist
+- [x] Only future, non-overlapping slots fitting configured hours, duration, and dentist
   eligibility are offered; empty results and read failures have distinct replies.
 - [x] Selection alone, vague consent, refusal, changed preferences, escalation, and attempts
   to bypass confirmation cannot trigger creation.
@@ -1328,9 +1330,9 @@ remaining implementation or live/manual evaluation; mock completion does not rel
 - [x] A lost HTTP reply followed by a retry returns the verified booking without another event.
 - [x] The same journey works from Streamlit against Google test calendars; inspect the matching
   event and verify repeated confirmation leaves one event for that operation.
-- [ ] Offline tests require neither API keys nor network; live LLM/calendar checks are opt-in.
+- [x] Offline tests require neither API keys nor network; live LLM/calendar checks are opt-in.
   Behavioral evaluations use declared functional expectations; style judgments stay advisory.
-- [ ] README and V2 decisions explain setup, mock/live modes, request flow, credentials,
+- [x] README and V2 decisions explain setup, mock/live modes, request flow, credentials,
   demo configuration, cleanup, and limitations; dependencies install from a clean checkout.
 
 ## References

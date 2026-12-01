@@ -42,8 +42,11 @@ reconciliation state live in memory. The locks coordinate one API process.
 - Live Streamlit runs covered blocked and free slots, verified booking, and cancellation.
   Google independently reported the cancelled test event. A separate read recovered an
   earlier verified event after an API restart. [Implementation record](v2-scope.md#google-calendar-phase)
-- Formal English and Portuguese model evaluation is opt-in. Review each fictional transcript
-  against the declared functional criteria. [Run the evaluation](../README.md#v2-mock-booking-interpretation-evaluations-opt-in)
+- The release evaluation used live Claude with fictional English and Portuguese conversations
+  and fresh mock calendars. All nine transcripts met their functional criteria after fixing
+  how the backend handles refusal. [Results and review](v2-evaluation.md)
+- The frozen lockfile installed in a clean checkout. All 761 offline tests passed, along with
+  Ruff lint and formatting, the API and Streamlit smoke checks, and the offline chat demo.
 
 ## V3 handoff
 
