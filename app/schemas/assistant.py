@@ -12,6 +12,7 @@ from app.schemas.appointment import (
     SlotSelectionUpdate,
     TimePreferenceUpdate,
 )
+from app.schemas.booking import CancellationUpdate
 
 
 class AssistantDecision(BaseModel):
@@ -42,6 +43,12 @@ class AssistantDecision(BaseModel):
     )
     booking_request_update: BookingRequestUpdate = Field(
         description="Separate appointment after the current verified booking; keep otherwise"
+    )
+    cancellation_update: CancellationUpdate | None = Field(
+        default=None, description="Cancellation request or response to a saved cancellation summary"
+    )
+    booking_lookup: bool = Field(
+        default=False, description="Explicit request to list existing demo bookings"
     )
     booking_answer: str | None = Field(
         description="Clinic answer alongside a booking follow-up; no questions; null otherwise"

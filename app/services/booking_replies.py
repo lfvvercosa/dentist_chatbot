@@ -9,6 +9,8 @@ from app.services.slot_offers import _slot_details
 def operation_reply(
     operation: BookingOperation, clinic: ClinicConfig, language: ResponseLanguage
 ) -> str:
+    if operation.cancellation_status != "none":
+        return cancellation_result_reply(operation, clinic, language)
     details = _slot_details(operation.proposal.slot, clinic)
     if operation.status == "verified":
         heading = (
@@ -42,6 +44,76 @@ def operation_reply(
         )
     label = "Referência" if language == "pt" else "Reference"
     return f"{heading}:\n\n{details}\n\n{label}: {operation.reference}\n\n{footer}"
+
+
+def cancellation_summary_reply(
+    operation: BookingOperation, clinic: ClinicConfig, language: ResponseLanguage
+) -> str:
+    question = (
+        "Você confirma o cancelamento deste agendamento de demonstração?"
+        if language == "pt"
+        else "Do you confirm cancelling this demo booking?"
+    )
+    return (
+        f"{question}\n\n{_slot_details(operation.proposal.slot, clinic)}\n\n{operation.reference}"
+    )
+
+
+def cancellation_result_reply(
+    operation: BookingOperation, clinic: ClinicConfig, language: ResponseLanguage
+) -> str:
+    if operation.cancellation_status == "cancelled":
+        message = "Cancelamento verificado." if language == "pt" else "Cancellation verified."
+    else:
+        message = (
+            "Ainda não consegui verificar o cancelamento. Peça para consultar novamente."
+            if language == "pt"
+            else "I couldn’t verify the cancellation yet. Ask me to check again."
+        )
+    return f"{message}\n\n{_slot_details(operation.proposal.slot, clinic)}\n\n{operation.reference}"
+
+
+def cancellation_rejected_reply(language: ResponseLanguage) -> str:
+    return (
+        "Não foi possível cancelar esse agendamento. Confira o evento na agenda de teste."
+        if language == "pt"
+        else "I couldn’t cancel that booking. Please check the event in the test calendar."
+    )
+
+
+def recovered_bookings_reply(
+    bookings: list[BookingOperation],
+    clinic: ClinicConfig,
+    language: ResponseLanguage,
+    *,
+    missing_reference: str | None,
+) -> str:
+    if not bookings:
+        return (
+            "Não encontrei agendamentos de demonstração ativos."
+            if language == "pt"
+            else "I found no active demo bookings."
+        )
+    heading = (
+        "Agendamentos de demonstração encontrados na agenda."
+        if language == "pt"
+        else "Demo bookings found on the test calendars."
+    )
+    if missing_reference is not None:
+        heading = (
+            f"Não encontrei um agendamento ativo único para {missing_reference}."
+            if language == "pt"
+            else f"I couldn’t find one active booking matching {missing_reference}."
+        )
+    details = "\n".join(
+        f"- {item.reference} — {_slot_details(item.proposal.slot, clinic)}" for item in bookings
+    )
+    footer = (
+        "Para cancelar um agendamento, informe sua referência DEMO."
+        if language == "pt"
+        else "To cancel a booking, use its DEMO reference."
+    )
+    return f"{heading}\n\n{details}\n\n{footer}"
 
 
 def failed_booking_reply(clinic: ClinicConfig, language: ResponseLanguage) -> str:

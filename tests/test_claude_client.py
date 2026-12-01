@@ -22,6 +22,7 @@ from app.schemas.appointment import (
     TimePreferenceUpdate,
 )
 from app.schemas.assistant import AssistantDecision
+from app.schemas.booking import CancellationUpdate
 from app.services.conversation import ConversationService
 
 _REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
@@ -144,6 +145,32 @@ def test_adapter_requires_new_booking_control_field():
     sdk = StubSDK(response=make_response(raw=json.dumps(payload)))
     with pytest.raises(LLMError, match="invalid assistant decision"):
         make_client(sdk).generate("system", [ChatMessage("user", "message")])
+
+
+def test_adapter_transports_existing_booking_lookup():
+    payload = _VALID_DECISION | {"booking_lookup": True}
+    sdk = StubSDK(response=make_response(raw=json.dumps(payload)))
+    result = make_client(sdk).generate("system", [ChatMessage("user", "Show my demo bookings")])
+    assert result.booking_lookup is True
+
+
+def test_adapter_validates_and_transports_cancellation_confirmation():
+    reference = UUID("00000000-0000-4000-8000-000000000001")
+    update = {"action": "confirm", "reference_id": str(reference)}
+    sdk = StubSDK(
+        response=make_response(raw=json.dumps(_VALID_DECISION | {"cancellation_update": update}))
+    )
+    result = make_client(sdk).generate("system", [ChatMessage("user", "Confirm cancellation")])
+    assert result.cancellation_update == CancellationUpdate(
+        action="confirm", reference_id=reference
+    )
+
+    update["reference_id"] = None
+    sdk = StubSDK(
+        response=make_response(raw=json.dumps(_VALID_DECISION | {"cancellation_update": update}))
+    )
+    with pytest.raises(LLMError, match="invalid assistant decision"):
+        make_client(sdk).generate("system", [ChatMessage("user", "Confirm cancellation")])
 
 
 def test_sends_request_and_returns_text_and_usage():

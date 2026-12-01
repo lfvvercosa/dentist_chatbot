@@ -15,7 +15,12 @@ from app.schemas.appointment import (
 )
 from app.schemas.calendar import CalendarEvent, TimeInterval
 from app.services.availability import AvailabilityService
-from app.services.calendar import CalendarError, CalendarService, MockCalendarService
+from app.services.calendar import (
+    CalendarError,
+    CalendarService,
+    CalendarWriteRejected,
+    MockCalendarService,
+)
 
 OPERATION_ID = UUID("00000000-0000-4000-8000-000000000001")
 
@@ -49,6 +54,18 @@ def test_create_and_read_back_exact_immutable_event(calendar: CalendarService, s
         created.status = "cancelled"
     with pytest.raises(ValidationError):
         created.interval.start = slot.interval.end
+
+
+def test_cancel_requires_exact_details_and_releases_mock_availability(calendar, slot):
+    event = calendar.create_event(operation_id=OPERATION_ID, slot=slot)
+    with pytest.raises(CalendarWriteRejected):
+        calendar.cancel_event(event.model_copy(update={"event_id": "other"}))
+    assert calendar.get_busy_intervals(slot.dentist_id, slot.interval) == [slot.interval]
+
+    calendar.cancel_event(event)
+    calendar.cancel_event(event)
+    assert calendar.is_event_cancelled(event)
+    assert calendar.get_busy_intervals(slot.dentist_id, slot.interval) == []
 
 
 @pytest.mark.parametrize(

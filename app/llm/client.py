@@ -14,6 +14,7 @@ from app.schemas.appointment import (
     SlotSelectionUpdate,
     TimePreferenceUpdate,
 )
+from app.schemas.booking import CancellationUpdate
 
 EscalationLevel = Literal["none", "urgent", "emergency"]
 ResponseLanguage = Literal["pt", "en"]
@@ -43,6 +44,8 @@ class LLMResult:
     confirmation_update: ConfirmationUpdate | None = None
     booking_answer: str | None = None
     booking_request_update: BookingRequestUpdate | None = None
+    cancellation_update: CancellationUpdate | None = None
+    booking_lookup: bool = False
 
 
 class LLMError(Exception):

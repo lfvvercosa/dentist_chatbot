@@ -3,12 +3,14 @@
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Literal
+from uuid import UUID
 
 from app.core.clinic_config import ClinicConfig
-from app.llm.client import LLMResult
+from app.llm.client import LLMResult, ResponseLanguage
+from app.schemas.booking import BookingOperation, CancellationProposal, CancellationUpdate
 from app.schemas.conversation import ConversationState
 from app.services.availability import AvailabilityService, SlotSearchError
-from app.services.booking_replies import operation_reply
+from app.services.booking_replies import cancellation_summary_reply, operation_reply
 from app.services.calendar import CalendarError
 from app.services.confirmation import clear_booking, resolve_confirmation, withdraw_booking
 from app.services.escalation import EscalationService
@@ -33,7 +35,12 @@ class TurnOutcome:
     reply: str
     preference_status: PreferenceStatus | None = None
     availability_outcome: AvailabilityOutcome = "not_searched"
-    booking_action: Literal["none", "execute", "reconcile", "status"] = "none"
+    booking_action: Literal[
+        "none", "execute", "reconcile", "status", "cancel", "reconcile_cancellation", "lookup"
+    ] = "none"
+    cancellation_operation_id: UUID | None = None
+    cancellation_approval: UUID | None = None
+    lookup_reference: str | None = None
     start_new_booking: bool = False
     booking_outcome: str = "not_attempted"
 
@@ -44,24 +51,43 @@ class TurnOutcome:
 
 class SchedulingWorkflow:
     def __init__(
-        self, clinic: ClinicConfig, escalation: EscalationService, availability: AvailabilityService
+        self,
+        clinic: ClinicConfig,
+        escalation: EscalationService,
+        availability: AvailabilityService,
+        *,
+        lookup_enabled: bool = False,
     ):
         self._clinic = clinic
         self._escalation = escalation
         self._availability = availability
         self._preferences = PreferenceResolver(clinic)
+        self._lookup_enabled = lookup_enabled
 
     def process(self, state: ConversationState, result: LLMResult, now: datetime) -> TurnOutcome:
         """Return a proposed turn; now is the caller's captured clinic-local clock."""
         escalation_reply = self._escalation.reply(result.escalation, result.language)
         if escalation_reply is not None:
             return TurnOutcome(next_state=clear_booking(state), reply=escalation_reply)
+        if result.cancellation_update is not None:
+            return self._cancellation_turn(state, result, result.cancellation_update)
+        if self._lookup_enabled and result.booking_lookup and result.intent == "other":
+            return TurnOutcome(next_state=state, reply=result.text, booking_action="lookup")
         withdrawal = withdraw_booking(state, result)
         if withdrawal is not None:
             draft, reply = withdrawal
             return TurnOutcome(next_state=draft, reply=reply)
         operation = state.booking_operation
         if operation is not None and operation.status != "failed" and result.intent == "booking":
+            if state.cancellation_proposal is not None:
+                state = state.model_copy(update={"cancellation_proposal": None})
+            if operation.cancellation_status == "unknown":
+                return TurnOutcome(
+                    next_state=state,
+                    reply=operation_reply(operation, self._clinic, result.language),
+                    booking_action="reconcile_cancellation",
+                    cancellation_operation_id=operation.operation_id,
+                )
             update = result.booking_request_update
             can_start_new = (
                 operation.status == "verified"
@@ -88,14 +114,132 @@ class SchedulingWorkflow:
                 return replace(
                     new_turn, reply=f"{prefix}\n\n{new_turn.reply}", start_new_booking=True
                 )
+            reply = operation_reply(operation, self._clinic, result.language)
+            if operation.cancellation_status == "cancelled":
+                return TurnOutcome(next_state=state, reply=reply)
             return TurnOutcome(
                 next_state=state,
-                reply=operation_reply(operation, self._clinic, result.language),
+                reply=reply,
                 booking_action="status" if operation.status == "verified" else "reconcile",
             )
         if result.intent != "booking":
             return TurnOutcome(next_state=state, reply=result.text)
         return self._booking_turn(state, result, now)
+
+    def _cancellation_turn(
+        self, state: ConversationState, result: LLMResult, update: CancellationUpdate
+    ) -> TurnOutcome:
+        language = result.language
+        if (
+            result.intent != "other"
+            or result.booking_lookup
+            or any(
+                change is not None and change.action != "keep"
+                for change in (
+                    result.service_update,
+                    result.dentist_update,
+                    result.date_update,
+                    result.time_update,
+                    result.slot_update,
+                    result.confirmation_update,
+                    result.booking_request_update,
+                )
+            )
+        ):
+            reply = (
+                "Envie o pedido de cancelamento separadamente de outras alterações."
+                if language == "pt"
+                else "Please send the cancellation separately from any other appointment changes."
+            )
+            return TurnOutcome(next_state=state, reply=reply)
+        if update.action == "request":
+            operation = self._cancellable_booking(state, update.reference_id)
+            if self._lookup_enabled and update.booking_reference is not None:
+                known = [state.booking_operation, *state.completed_bookings]
+                matches = {
+                    booking.operation_id: booking
+                    for booking in known
+                    if booking is not None
+                    and booking.status == "verified"
+                    and booking.reference == update.booking_reference.upper()
+                }
+                if len(matches) == 1:
+                    operation = next(iter(matches.values()))
+            if operation is not None:
+                return self.cancellation_request(state, operation, language)
+            if self._lookup_enabled:
+                return TurnOutcome(
+                    next_state=state,
+                    reply=result.text,
+                    booking_action="lookup",
+                    lookup_reference=update.booking_reference,
+                )
+            reply = (
+                "Posso cancelar apenas o agendamento de demonstração atual "
+                "verificado nesta conversa."
+                if language == "pt"
+                else "I can only cancel the current verified demo booking from this chat."
+            )
+            return TurnOutcome(next_state=state, reply=reply)
+        proposal = state.cancellation_proposal
+        operation = (
+            self._cancellable_booking(state, proposal.operation_id)
+            if proposal is not None and proposal.proposal_id == update.reference_id
+            else None
+        )
+        if operation is None:
+            reply = (
+                "Peça para cancelar o agendamento e confirme o resumo que eu mostrar."
+                if language == "pt"
+                else "Please request cancellation and confirm the summary I show you."
+            )
+            return TurnOutcome(next_state=state, reply=reply)
+        if update.action == "decline":
+            reply = (
+                "O agendamento de demonstração foi mantido."
+                if language == "pt"
+                else "I’ve kept the demo booking."
+            )
+            return TurnOutcome(
+                next_state=state.model_copy(update={"cancellation_proposal": None}), reply=reply
+            )
+        return TurnOutcome(
+            next_state=state,
+            reply=cancellation_summary_reply(operation, self._clinic, language),
+            booking_action="cancel",
+            cancellation_operation_id=operation.operation_id,
+            cancellation_approval=update.reference_id,
+        )
+
+    def _cancellable_booking(
+        self, state: ConversationState, operation_id: UUID | None
+    ) -> BookingOperation | None:
+        if operation_id is None:
+            return None
+        current = state.booking_operation
+        if self._lookup_enabled or (current is not None and current.operation_id == operation_id):
+            return state.verified_booking(operation_id)
+        return None
+
+    def cancellation_request(
+        self, state: ConversationState, operation: BookingOperation, language: ResponseLanguage
+    ) -> TurnOutcome:
+        if operation.cancellation_status != "none":
+            return TurnOutcome(
+                next_state=state,
+                reply=operation_reply(operation, self._clinic, language),
+                booking_action=(
+                    "reconcile_cancellation"
+                    if operation.cancellation_status == "unknown"
+                    else "none"
+                ),
+                cancellation_operation_id=operation.operation_id,
+            )
+        proposal = CancellationProposal(operation_id=operation.operation_id)
+        return TurnOutcome(
+            next_state=state.model_copy(update={"cancellation_proposal": proposal}),
+            reply=cancellation_summary_reply(operation, self._clinic, language),
+        )
 
     def _booking_turn(
         self, state: ConversationState, result: LLMResult, now: datetime

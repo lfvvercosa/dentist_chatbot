@@ -22,6 +22,7 @@ def clear_booking(state: ConversationState) -> ConversationState:
             "slots_checked_at": None,
             "selected_slot": None,
             "booking_proposal": None,
+            "cancellation_proposal": None,
         }
     )
 
@@ -70,7 +71,11 @@ def _withdrawn(
         "Can I help with anything else?"
     )
     operation = state.booking_operation
-    if operation is not None and operation.status == "verified":
+    if (
+        operation is not None
+        and operation.status == "verified"
+        and operation.cancellation_status == "none"
+    ):
         reply = (
             "O pedido atual foi descartado. O agendamento existente não foi cancelado."
             if language == "pt"
@@ -86,7 +91,15 @@ def _withdrawn(
             "The previous booking attempt still needs verification. "
             "Please contact the clinic before making another appointment request."
         )
-    elif state.completed_bookings:
+    elif operation is not None and operation.cancellation_status != "none":
+        reply = (
+            "O pedido atual foi descartado."
+            if language == "pt"
+            else "The current appointment request has been discarded."
+        )
+    elif state.completed_bookings and all(
+        booking.cancellation_status == "none" for booking in state.completed_bookings
+    ):
         reply = (
             "O pedido atual foi descartado sem criar um novo evento. "
             "Seus agendamentos de demonstração anteriores não foram cancelados."

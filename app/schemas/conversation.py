@@ -1,6 +1,7 @@
 """Internal conversation state, separate from the public chat API schemas."""
 
 from typing import Literal
+from uuid import UUID
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
@@ -13,7 +14,7 @@ from app.schemas.appointment import (
     DentistPreference,
     TimePreference,
 )
-from app.schemas.booking import BookingOperation
+from app.schemas.booking import BookingOperation, CancellationProposal
 
 ConversationStage = Literal[
     "chatting",
@@ -23,6 +24,8 @@ ConversationStage = Literal[
     "ready_to_book",
     "booked",
     "booking_unknown",
+    "cancelled",
+    "cancellation_unknown",
 ]
 
 
@@ -41,6 +44,7 @@ class ConversationState(BaseModel):
     slots_checked_at: AwareDatetime | None = None
     selected_slot: AppointmentSlot | None = None
     booking_proposal: BookingProposal | None = None
+    cancellation_proposal: CancellationProposal | None = None
     # Calendar-side-effect bookkeeping survives draft corrections/withdrawal/escalation.
     booking_operation: BookingOperation | None = None
     completed_bookings: list[BookingOperation] = Field(default_factory=list)
@@ -51,3 +55,11 @@ class ConversationState(BaseModel):
         if any(item.status != "verified" for item in values):
             raise ValueError("completed bookings must contain verified operations")
         return values
+
+    def verified_booking(self, operation_id: UUID) -> BookingOperation | None:
+        current = self.booking_operation
+        if current is not None and current.operation_id == operation_id:
+            return current if current.status == "verified" else None
+        return next(
+            (item for item in self.completed_bookings if item.operation_id == operation_id), None
+        )

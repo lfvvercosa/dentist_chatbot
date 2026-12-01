@@ -18,7 +18,7 @@ class CalendarWriteRejected(CalendarError):
 
 
 class CalendarWriteUnknown(CalendarError):
-    """Creation may have happened; reconcile the same operation before considering any retry."""
+    """A write may have happened; reconcile the same operation before considering any retry."""
 
 
 class CalendarService(ABC):
@@ -57,6 +57,24 @@ class CalendarService(ABC):
         Unknown/unmapped dentists and failed reads raise CalendarError, never None.
         """
         ...
+
+    @abstractmethod
+    def cancel_event(self, expected: CalendarEvent) -> None:
+        """Cancel the exact event or leave an already missing/cancelled event unchanged.
+
+        Reject mismatched details and definite write failures. Ambiguous writes require
+        read-back. The caller supplies an approved, previously verified event.
+        """
+        ...
+
+    def is_event_cancelled(self, expected: CalendarEvent) -> bool:
+        """Check whether the verified event is missing or has been marked cancelled."""
+        current = self.get_event(dentist_id=expected.dentist_id, operation_id=expected.operation_id)
+        return current is None or current == expected.model_copy(update={"status": "cancelled"})
+
+    def list_demo_events(self) -> list[CalendarEvent]:
+        """Read active, app-created bookings from the configured test calendars."""
+        raise CalendarError("This calendar does not support recovering demo bookings.")
 
 
 class MockCalendarService(CalendarService):
@@ -151,3 +169,18 @@ class MockCalendarService(CalendarService):
         if event is None or event.dentist_id != dentist_id:
             return None
         return event
+
+    def cancel_event(self, expected: CalendarEvent) -> None:
+        try:
+            self._require_readable(expected.dentist_id)
+        except CalendarError as exc:
+            raise CalendarWriteRejected(str(exc)) from exc
+        current = self._events.get(expected.operation_id)
+        cancelled = expected.model_copy(update={"status": "cancelled"})
+        if current is None or current == cancelled:
+            return
+        if current != expected or current.status != "active":
+            raise CalendarWriteRejected(
+                "Calendar event no longer matches the approved cancellation."
+            )
+        self._events[expected.operation_id] = cancelled

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from app.core.clinic_config import ClinicConfig
 from app.llm.client import ChatMessage, LLMClient, LLMError, LLMResult, ResponseLanguage
-from app.prompts.system_prompt import build_turn_prompt
+from app.prompts.system_prompt import CalendarMode, build_turn_prompt
 from app.schemas.conversation import ConversationState
 from app.services.availability import AvailabilityService
 from app.services.booking import BookingService
@@ -40,15 +40,23 @@ class ConversationService:
         availability: AvailabilityService,
         clock: Callable[[], datetime] | None = None,
         booking: BookingService | None = None,
+        calendar_mode: CalendarMode = "mock",
     ):
         self._llm = llm
         self._system_prompt = system_prompt
-        self._workflow = SchedulingWorkflow(clinic, escalation, availability)
+        self._calendar_mode = calendar_mode
+        self._workflow = SchedulingWorkflow(
+            clinic,
+            escalation,
+            availability,
+            lookup_enabled=calendar_mode == "google_test" and booking is not None,
+        )
         self._timezone = ZoneInfo(clinic.timezone)
         self._clock = clock or _utc_now
         self._states: dict[str, ConversationState] = {}
         self._turn_locks = {}
         self._lock_registry_guard = Lock()
+        self._booking = booking
         self._booking_turn = (
             BookingTurnService(booking, self._workflow, clinic, self._current_time)
             if booking is not None
@@ -67,12 +75,18 @@ class ConversationService:
         """Capture time/state only after acquiring this conversation's turn lock."""
         request_id = uuid.uuid4().hex
         state = self._states.setdefault(conversation_id, ConversationState())
+        if self._booking is not None:
+            self._booking.sync_cancellations(state)
         user_message = ChatMessage("user", message)
         start = time.perf_counter()
         try:
             now = self._current_time()
             prompt = build_turn_prompt(
-                self._system_prompt, state, now=now, booking_enabled=self._booking_turn is not None
+                self._system_prompt,
+                state,
+                now=now,
+                booking_enabled=self._booking_turn is not None,
+                calendar_mode=self._calendar_mode,
             )
             result = self._llm.generate(prompt, [*state.messages, user_message])
             outcome = self._workflow.process(state, result, now)
@@ -137,6 +151,7 @@ def _apply_state(state: ConversationState, proposed: ConversationState) -> None:
     state.slots_checked_at = proposed.slots_checked_at
     state.selected_slot = proposed.selected_slot
     state.booking_proposal = proposed.booking_proposal
+    state.cancellation_proposal = proposed.cancellation_proposal
 
 
 def _log_success(

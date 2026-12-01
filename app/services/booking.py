@@ -1,5 +1,6 @@
 """Guarded single-process booking execution shared by chat and standalone demos."""
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -9,11 +10,15 @@ from uuid import UUID
 
 from app.core.clinic_config import ClinicConfig
 from app.core.scheduling_config import SchedulingConfig
+from app.schemas.appointment import AppointmentSlot, BookingProposal
 from app.schemas.booking import BookingOperation
+from app.schemas.calendar import CalendarEvent
 from app.schemas.conversation import ConversationState
 from app.services.availability import AvailabilityService, SlotSearchError
 from app.services.booking_verification import verify_booking_operation
 from app.services.calendar import CalendarError, CalendarService, CalendarWriteRejected
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -56,6 +61,76 @@ class BookingService:
         self._dentist_locks = {dentist.id: Lock() for dentist in clinic.dentists}
         self._registry_lock = Lock()
         self._operations: dict[UUID, BookingOperation] = {}
+        self._cancellations: dict[UUID, Literal["none", "unknown", "cancelled"]] = {}
+        self._service_dentists = {
+            service.id: set(service.dentist_ids) for service in clinic.services
+        }
+
+    def recover_bookings(self, state: ConversationState) -> list[BookingOperation]:
+        """Read live demo events into history without replacing the current chat operation."""
+        events = self._calendar.list_demo_events()
+        archived = {booking.operation_id: booking for booking in state.completed_bookings}
+        current = state.booking_operation
+        current_id = current.operation_id if current is not None else None
+        with self._registry_lock:
+            cancellations = dict(self._cancellations)
+        recovered = []
+        for event in events:
+            if event.dentist_id not in self._service_dentists.get(event.service_id, ()):
+                continue
+            known = (
+                current if event.operation_id == current_id else archived.get(event.operation_id)
+            )
+            cancellation_status = cancellations.get(
+                event.operation_id, known.cancellation_status if known is not None else "none"
+            )
+            if cancellation_status == "cancelled":
+                continue
+            slot = AppointmentSlot(
+                service_id=event.service_id, dentist_id=event.dentist_id, interval=event.interval
+            )
+            proposal = (
+                known.proposal
+                if known is not None and known.proposal.slot == slot
+                else BookingProposal(slot=slot)
+            )
+            booking = BookingOperation(
+                operation_id=event.operation_id,
+                event_id=event.event_id,
+                proposal=proposal,
+                status="verified",
+                cancellation_status=cancellation_status,
+            )
+            recovered.append(booking)
+            if booking.operation_id != current_id:
+                archived[booking.operation_id] = booking
+        state.completed_bookings = list(archived.values())
+        return recovered
+
+    def sync_cancellations(self, state: ConversationState) -> None:
+        """Reflect cancellations from another local chat before interpreting this turn."""
+        with self._registry_lock:
+            if not self._cancellations:
+                return
+            statuses = dict(self._cancellations)
+        current = state.booking_operation
+        if current is not None and current.status == "verified":
+            status = statuses.get(current.operation_id)
+            if status is not None and status != current.cancellation_status:
+                state.booking_operation = current.model_copy(update={"cancellation_status": status})
+                if state.stage in ("booked", "cancellation_unknown", "cancelled"):
+                    state.stage = {
+                        "none": "booked",
+                        "unknown": "cancellation_unknown",
+                        "cancelled": "cancelled",
+                    }[status]
+        state.completed_bookings = [
+            item.model_copy(update={"cancellation_status": status})
+            if (status := statuses.get(item.operation_id)) is not None
+            and status != item.cancellation_status
+            else item
+            for item in state.completed_bookings
+        ]
 
     def execute(self, state: ConversationState) -> BookingExecutionResult:
         """Require approved exact state, recheck/create under a dentist lock, then verify.
@@ -141,6 +216,83 @@ class BookingService:
                 )
             self._save(state, operation)
             return self._save(state, verify_booking_operation(operation, self._calendar))
+
+    def cancel(
+        self, state: ConversationState, *, operation_id: UUID, approval_id: UUID | None
+    ) -> Literal["cancelled", "unknown", "rejected"]:
+        operation = state.verified_booking(operation_id)
+        if operation is None:
+            return "rejected"
+        guard = self._dentist_locks.get(operation.proposal.slot.dentist_id)
+        if guard is None:
+            return "rejected"
+
+        with guard:
+            current = state.verified_booking(operation_id)
+            if current is None or current.event_id is None:
+                return "rejected"
+            with self._registry_lock:
+                saved_status = self._cancellations.get(operation_id, current.cancellation_status)
+            if saved_status == "cancelled":
+                self._save_cancellation(state, current, "cancelled")
+                return "cancelled"
+            slot = current.proposal.slot
+            expected = CalendarEvent(
+                event_id=current.event_id,
+                operation_id=current.operation_id,
+                dentist_id=slot.dentist_id,
+                service_id=slot.service_id,
+                interval=slot.interval,
+                status="active",
+            )
+            if saved_status == "none":
+                proposal = state.cancellation_proposal
+                if (
+                    proposal is None
+                    or proposal.operation_id != current.operation_id
+                    or proposal.proposal_id != approval_id
+                ):
+                    return "rejected"
+                self._save_cancellation(state, current, "unknown")
+                try:
+                    self._calendar.cancel_event(expected)
+                except CalendarWriteRejected:
+                    self._save_cancellation(state, current, "none")
+                    return "rejected"
+                except CalendarError:
+                    pass  # A lost reply still permits read-back of the exact event.
+                except Exception:
+                    logger.warning("cancellation outcome=unknown reason=unexpected_calendar_error")
+            try:
+                if self._calendar.is_event_cancelled(expected):
+                    self._save_cancellation(state, current, "cancelled")
+                    return "cancelled"
+            except CalendarError:
+                pass
+            except Exception:
+                logger.warning("cancellation outcome=unknown reason=unexpected_calendar_read_error")
+            self._save_cancellation(state, current, "unknown")
+            return "unknown"
+
+    def _save_cancellation(
+        self,
+        state: ConversationState,
+        booking: BookingOperation,
+        status: Literal["none", "unknown", "cancelled"],
+    ) -> None:
+        updated = booking.model_copy(update={"cancellation_status": status})
+        with self._registry_lock:
+            self._cancellations[booking.operation_id] = status
+        if (
+            state.booking_operation is not None
+            and state.booking_operation.operation_id == booking.operation_id
+        ):
+            self._save(state, updated)
+        else:
+            state.completed_bookings = [
+                updated if item.operation_id == booking.operation_id else item
+                for item in state.completed_bookings
+            ]
 
     def _reject_before_write(
         self,

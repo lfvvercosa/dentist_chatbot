@@ -3,6 +3,7 @@
 import json
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from app.core.clinic_config import ClinicConfig, Weekday
 from app.schemas.appointment import TIME_PERIODS
@@ -10,6 +11,7 @@ from app.schemas.conversation import ConversationState
 
 _TEMPLATE_PATH = Path(__file__).with_name("system_prompt.md")
 _PLACEHOLDER = "{clinic_facts}"
+CalendarMode = Literal["mock", "google_test"]
 
 
 def build_system_prompt(config: ClinicConfig) -> str:
@@ -18,11 +20,16 @@ def build_system_prompt(config: ClinicConfig) -> str:
 
 
 def build_turn_prompt(
-    system_prompt: str, state: ConversationState, *, now: datetime, booking_enabled: bool = False
+    system_prompt: str,
+    state: ConversationState,
+    *,
+    now: datetime,
+    booking_enabled: bool = False,
+    calendar_mode: CalendarMode = "mock",
 ) -> str:
     """Append saved preferences and the request's current time in the clinic timezone."""
     context = {
-        "calendar": {"mode": "mock", "booking_enabled": booking_enabled},
+        "calendar": {"mode": calendar_mode, "booking_enabled": booking_enabled},
         "current_time": {
             "timezone": str(now.tzinfo),
             "local_datetime": now.isoformat(),
@@ -73,6 +80,10 @@ def build_turn_prompt(
             ],
         },
     }
+    if state.cancellation_proposal is not None:
+        context["current_workflow_state"]["cancellation_proposal"] = (
+            state.cancellation_proposal.model_dump(mode="json")
+        )
     return f"{system_prompt}\n\n## Current backend workflow state\n{json.dumps(context)}"
 
 

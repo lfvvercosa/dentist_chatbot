@@ -9,7 +9,14 @@ from app.core.clinic_config import ClinicConfig
 from app.llm.client import LLMResult, ResponseLanguage
 from app.schemas.conversation import ConversationState
 from app.services.booking import BookingExecutionResult, BookingService
-from app.services.booking_replies import failed_booking_reply, operation_reply, stale_slot_reply
+from app.services.booking_replies import (
+    cancellation_rejected_reply,
+    failed_booking_reply,
+    operation_reply,
+    recovered_bookings_reply,
+    stale_slot_reply,
+)
+from app.services.calendar import CalendarError
 from app.services.confirmation import clear_booking
 from app.services.scheduling import SchedulingWorkflow, TurnOutcome
 
@@ -34,6 +41,10 @@ class BookingTurnService:
     ) -> TurnOutcome:
         if outcome.booking_action == "none":
             return outcome
+        if outcome.booking_action in ("cancel", "reconcile_cancellation"):
+            return self._complete_cancellation(state, result.language, outcome)
+        if outcome.booking_action == "lookup":
+            return self._recover_bookings(state, result.language, outcome)
         try:
             execution = self._booking.execute(state)
         except Exception:
@@ -85,6 +96,58 @@ class BookingTurnService:
             next_state=draft,
             reply=reply,
             booking_outcome=execution.outcome,
+        )
+
+    def _recover_bookings(
+        self, state: ConversationState, language: ResponseLanguage, outcome: TurnOutcome
+    ) -> TurnOutcome:
+        try:
+            bookings = self._booking.recover_bookings(state)
+        except CalendarError:
+            reply = (
+                "Não consegui consultar os agendamentos de demonstração. Tente novamente."
+                if language == "pt"
+                else "I couldn’t read the demo bookings. Please try again."
+            )
+            return replace(outcome, reply=reply)
+        draft = state.model_copy(update={"cancellation_proposal": None})
+        reference = outcome.lookup_reference
+        if reference is not None:
+            matches = [item for item in bookings if item.reference == reference.upper()]
+            if len(matches) == 1:
+                booking = state.verified_booking(matches[0].operation_id)
+                if booking is not None:
+                    requested = self._workflow.cancellation_request(draft, booking, language)
+                    if requested.booking_action == "reconcile_cancellation":
+                        return self._complete_cancellation(state, language, requested)
+                    return requested
+        reply = recovered_bookings_reply(
+            bookings, self._clinic, language, missing_reference=reference
+        )
+        return replace(outcome, next_state=draft, reply=reply)
+
+    def _complete_cancellation(
+        self, state: ConversationState, language: ResponseLanguage, outcome: TurnOutcome
+    ) -> TurnOutcome:
+        operation_id = outcome.cancellation_operation_id
+        if operation_id is None:
+            raise ValueError("Cancellation requires a saved booking operation ID.")
+        status = self._booking.cancel(
+            state, operation_id=operation_id, approval_id=outcome.cancellation_approval
+        )
+        draft = state.model_copy(update={"cancellation_proposal": None})
+        booking = state.verified_booking(operation_id)
+        if status == "rejected" or booking is None:
+            reply = cancellation_rejected_reply(language)
+        else:
+            if (
+                state.booking_operation is not None
+                and state.booking_operation.operation_id == operation_id
+            ):
+                draft.stage = "cancelled" if status == "cancelled" else "cancellation_unknown"
+            reply = operation_reply(booking, self._clinic, language)
+        return replace(
+            outcome, next_state=draft, reply=reply, booking_outcome=f"cancellation_{status}"
         )
 
     def interpretation_failure_reply(

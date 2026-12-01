@@ -20,6 +20,7 @@ from app.schemas.appointment import (
     TimePreference,
     TimePreferenceUpdate,
 )
+from app.schemas.booking import CancellationUpdate
 from app.schemas.calendar import TimeInterval
 from app.services.availability import AvailabilityService
 from app.services.calendar import CalendarError, MockCalendarService
@@ -45,6 +46,8 @@ class FakeLLM(LLMClient):
         self.confirmation_update: ConfirmationUpdate | None = None
         self.booking_answer: str | None = None
         self.booking_request_update: BookingRequestUpdate | None = None
+        self.cancellation_update: CancellationUpdate | None = None
+        self.booking_lookup = False
 
     def generate(self, system: str, messages: Sequence[ChatMessage]) -> LLMResult:
         self.calls.append((system, list(messages)))
@@ -66,6 +69,8 @@ class FakeLLM(LLMClient):
             confirmation_update=self.confirmation_update,
             booking_answer=self.booking_answer,
             booking_request_update=self.booking_request_update,
+            cancellation_update=self.cancellation_update,
+            booking_lookup=self.booking_lookup,
         )
 
 

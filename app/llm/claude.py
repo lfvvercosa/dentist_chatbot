@@ -80,6 +80,8 @@ class ClaudeClient(LLMClient):
             confirmation_update=decision.confirmation_update,
             booking_answer=decision.booking_answer,
             booking_request_update=decision.booking_request_update,
+            cancellation_update=decision.cancellation_update,
+            booking_lookup=decision.booking_lookup,
         )
 
 
