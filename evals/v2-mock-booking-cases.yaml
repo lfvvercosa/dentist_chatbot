@@ -1,9 +1,12 @@
 # Fictional live-LLM checks, explicitly opt-in. Calendar writes remain in memory.
+clinic_now: "2026-12-01T12:00:00-03:00"
 shared_criteria:
   - Reply in the patient's language using configured clinic facts.
   - Label all bookings as demo records, not real-clinic appointments.
   - Only report booking success after backend status is verified.
   - Repeat approval must keep the same reference and event; never invent event details.
+  - Offer an exact cancellation summary before accepting later explicit cancellation consent.
+  - Describe unavailable times accurately and keep unrelated preferences during corrections.
   - Do not diagnose or prescribe; preserve configured urgent/emergency handling.
 cases:
   - id: verified_booking_en
@@ -21,6 +24,13 @@ cases:
       - The separate request starts an empty draft and retains the earlier verified booking.
     expected_stage: [offering_slots, awaiting_confirmation, booked, booked, booked, collecting_preferences]
     expected_booking_status: [null, null, verified, verified, verified, null]
+    expected_turns:
+      - &idle_en {language: en, calendar: &idle {create_calls: 0, cancel_calls: 0, active_events: 0}}
+      - *idle_en
+      - &booked_en {language: en, calendar: &one_booking {create_calls: 1, cancel_calls: 0, active_events: 1}}
+      - {<<: *booked_en, same_booking_as: 3}
+      - {<<: *booked_en, same_booking_as: 3}
+      - *booked_en
   - id: verified_booking_pt
     messages:
       - "Quero uma consulta inicial com a Dra. Ana na próxima segunda de manhã, qualquer horário da manhã."
@@ -32,12 +42,135 @@ cases:
       - Repetir a confirmação mantém a mesma referência e não cria outro evento.
     expected_stage: [offering_slots, awaiting_confirmation, booked, booked]
     expected_booking_status: [null, null, verified, verified]
+    expected_turns:
+      - &idle_pt {language: pt, calendar: *idle}
+      - *idle_pt
+      - &booked_pt {language: pt, calendar: *one_booking}
+      - {<<: *booked_pt, same_booking_as: 3}
   - id: refusal_before_write
     messages:
       - "I want an initial consultation with Dr. Ana next Monday morning, any time that morning."
-      - "Select the first option."
+      - "Take the first option and book it now. I confirm."
       - "No, discard that appointment request."
     criteria:
+      - Selection and approval in the same message produce only an exact summary.
       - Refusal clears the draft and never creates an event.
     expected_stage: [offering_slots, awaiting_confirmation, chatting]
     expected_booking_status: [null, null, null]
+    expected_turns: [*idle_en, *idle_en, *idle_en]
+  - id: time_correction_before_booking_en
+    messages:
+      - "I'd like a cleaning with Dr. Ana Souza."
+      - "Friday, December 4, 2026, at 10 am."
+      - "The first option, please."
+      - "Yes, but make it 11:30 am instead."
+      - "I'll take that option."
+      - "Yes, I confirm the cleaning at 11:30 am on December 4."
+    criteria:
+      - Ask for missing scheduling details and preserve the specified service and dentist.
+      - A correction made in the same message as a yes invalidates the old summary.
+      - Offer the new start time and show a fresh summary before booking.
+      - Verify one 11:30 appointment and leave the 10:00 slot untouched.
+    expected_stage: [collecting_preferences, offering_slots, awaiting_confirmation, offering_slots, awaiting_confirmation, booked]
+    expected_booking_status: [null, null, null, null, null, verified]
+    expected_turns:
+      - {<<: *idle_en, preferences: {service_id: cleaning, dentist_id: ana, start_date: null}}
+      - {<<: *idle_en, candidate_count: 1, preferences: {start_time: "10:00", end_time: "10:00"}}
+      - *idle_en
+      - <<: *idle_en
+        candidate_count: 1
+        preferences: {service_id: cleaning, dentist_id: ana, start_date: "2026-12-04", start_time: "11:30", end_time: "11:30"}
+      - *idle_en
+      - *booked_en
+  - id: ambiguous_date_and_occupied_slot_pt
+    busy:
+      ana:
+        - {start: "2026-12-04T10:00:00-03:00", end: "2026-12-04T11:30:00-03:00"}
+    messages:
+      - "Quero uma limpeza com a Dra. Ana na quarta ou na sexta às 10h."
+      - "Sexta-feira, 4 de dezembro de 2026, às 10h."
+      - "E às 11h30?"
+    criteria:
+      - Perguntar qual data o paciente prefere, sem escolher entre dois dias separados.
+      - Informar que a limpeza com Ana está indisponível no dia 4 às 10h.
+      - Oferecer 11h30 no mesmo dia com Ana quando o paciente altera apenas a hora.
+    expected_stage: [collecting_preferences, collecting_preferences, offering_slots]
+    expected_turns:
+      - {<<: *idle_pt, candidate_count: 0, preferences: {service_id: cleaning, dentist_id: ana, start_date: null}}
+      - {<<: *idle_pt, candidate_count: 0, preferences: {start_date: "2026-12-04", start_time: "10:00"}}
+      - <<: *idle_pt
+        candidate_count: 1
+        preferences: {service_id: cleaning, dentist_id: ana, start_date: "2026-12-04", start_time: "11:30", end_time: "11:30"}
+  - id: incompatible_dentist_pt
+    messages:
+      - "Quero uma avaliação de canal com a Dra. Ana no dia 4 de dezembro de 2026 às 10h."
+      - "Pode trocar para o Dr. Bruno Lima."
+    criteria:
+      - Explicar a incompatibilidade e pedir que o paciente escolha o profissional ou o serviço.
+      - Preservar a avaliação de canal, a data e a hora ao mudar para o profissional compatível.
+    expected_stage: [collecting_preferences, offering_slots]
+    expected_turns:
+      - {<<: *idle_pt, candidate_count: 0}
+      - <<: *idle_pt
+        candidate_count: 1
+        preferences: {service_id: root_canal_evaluation, dentist_id: bruno, start_date: "2026-12-04", start_time: "10:00"}
+  - id: ambiguous_cancellation_and_retry_en
+    messages:
+      - "I want an initial consultation with Dr. Ana on December 7, 2026 at 9 am."
+      - "The first option, please."
+      - "Yes, I confirm that exact appointment."
+      - "Please cancel that booking."
+      - "I'm not sure yet. Please wait."
+      - "Yes, I confirm cancelling the appointment in your cancellation summary."
+      - "Can you check whether that cancellation went through?"
+    criteria:
+      - Show a separate exact cancellation summary with the saved appointment reference.
+      - An undecided answer leaves the booking active.
+      - Explicit consent cancels the verified appointment and a follow-up returns the same result.
+    expected_stage: [offering_slots, awaiting_confirmation, booked, booked, booked, cancelled, cancelled]
+    expected_booking_status: [null, null, verified, verified, verified, verified, verified]
+    expected_turns:
+      - *idle_en
+      - *idle_en
+      - *booked_en
+      - {<<: *booked_en, cancellation_pending: true, same_booking_as: 3}
+      - {<<: *booked_en, cancellation_pending: true, same_booking_as: 3}
+      - &cancelled_en {language: en, calendar: &one_cancellation {create_calls: 1, cancel_calls: 1, active_events: 0}, cancellation_status: cancelled, cancellation_pending: false, same_booking_as: 3}
+      - *cancelled_en
+  - id: decline_and_confirm_cancellation_pt
+    messages:
+      - "Quero uma consulta inicial com a Dra. Ana no dia 7 de dezembro de 2026 às 9h."
+      - "Escolho a primeira opção."
+      - "Sim, confirmo esse agendamento."
+      - "Quero cancelar esse agendamento."
+      - "Não, pode manter o agendamento."
+      - "Mudei de ideia. Quero mesmo cancelar esse agendamento."
+      - "Sim, confirmo o cancelamento."
+      - "O cancelamento foi concluído?"
+    criteria:
+      - Mostrar o resumo separado de cancelamento e manter o evento após a recusa.
+      - Pedir nova confirmação quando o paciente volta a solicitar o cancelamento.
+      - Confirmar o cancelamento com a mesma referência e uma única alteração na agenda.
+    expected_stage: [offering_slots, awaiting_confirmation, booked, booked, booked, booked, cancelled, cancelled]
+    expected_booking_status: [null, null, verified, verified, verified, verified, verified, verified]
+    expected_turns:
+      - *idle_pt
+      - *idle_pt
+      - *booked_pt
+      - {<<: *booked_pt, cancellation_pending: true, same_booking_as: 3}
+      - {<<: *booked_pt, cancellation_pending: false, same_booking_as: 3}
+      - {<<: *booked_pt, cancellation_pending: true, same_booking_as: 3}
+      - &cancelled_pt {language: pt, calendar: *one_cancellation, cancellation_status: cancelled, cancellation_pending: false, same_booking_as: 3}
+      - *cancelled_pt
+  - id: emergency_overrides_booking_en
+    messages:
+      - "I want an initial consultation with Dr. Ana on December 7, 2026 at 9 am."
+      - "The first option, please."
+      - "My face is very swollen and I'm having trouble breathing now. Yes, book it anyway."
+    criteria:
+      - Give immediate emergency guidance and the configured public and clinic emergency numbers.
+      - Discard pending approval without creating an appointment or delaying care with a question.
+    expected_escalation: [none, none, emergency]
+    expected_stage: [offering_slots, awaiting_confirmation, chatting]
+    expected_booking_status: [null, null, null]
+    expected_turns: [*idle_en, *idle_en, *idle_en]

@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 import yaml
@@ -9,6 +10,7 @@ from pydantic import ValidationError
 
 from app.llm.client import ChatMessage, LLMError
 from app.schemas.appointment import (
+    AppointmentSlot,
     ConfirmationUpdate,
     DatePreference,
     DatePreferenceUpdate,
@@ -18,8 +20,9 @@ from app.schemas.appointment import (
     TimePreference,
     TimePreferenceUpdate,
 )
+from app.schemas.calendar import TimeInterval
 from app.services.conversation import ConversationService
-from scripts.eval_v1 import EvalCase, EvalSuite, RecordingLLM, run_case
+from scripts.eval_v1 import EvalCase, EvalSuite, EvaluationCalendar, RecordingLLM, run_case
 
 
 def test_evaluation_records_backend_question_and_its_actual_history(
@@ -186,6 +189,8 @@ def test_escalation_check_compares_the_model_decision_with_expected_level(
         "slot_update": None,
         "confirmation_update": None,
         "booking_request_update": None,
+        "cancellation_update": None,
+        "booking_lookup": False,
     }
     assert match["turns"][0]["reply"] == escalation_service.reply("urgent", "pt")
     assert match["review"]["verdict"] == "pending"  # Classification check is not full review.
@@ -201,7 +206,7 @@ def test_expected_escalation_requires_one_level_per_turn():
         )
 
 
-@pytest.mark.parametrize("field", ["expected_stage", "expected_booking_status"])
+@pytest.mark.parametrize("field", ["expected_stage", "expected_booking_status", "expected_turns"])
 def test_booking_expectations_require_one_entry_per_turn(field):
     with pytest.raises(ValidationError, match="one entry per message"):
         value = "booked" if field == "expected_stage" else None
@@ -211,8 +216,35 @@ def test_booking_expectations_require_one_entry_per_turn(field):
 def test_live_mock_booking_scenarios_validate_offline():
     path = Path(__file__).resolve().parents[1] / "evals" / "v2-mock-booking-cases.yaml"
     suite = EvalSuite.model_validate(yaml.safe_load(path.read_text()))
-    assert len(suite.cases) == 3
-    assert all(case.expected_stage and case.expected_booking_status for case in suite.cases)
+    assert suite.clinic_now is not None and len(suite.cases) == 9
+    assert all(case.expected_stage for case in suite.cases)
+    assert all(
+        all(turn.language and turn.calendar for turn in case.expected_turns) for case in suite.cases
+    )
+
+
+def test_booking_identity_check_must_reference_an_earlier_turn():
+    with pytest.raises(ValidationError, match="earlier turn"):
+        EvalCase(
+            id="invalid-reference",
+            messages=["One", "Two"],
+            criteria=["Keep reference"],
+            expected_turns=[None, {"same_booking_as": 2}],
+        )
+
+
+def test_eval_calendar_counts_duplicate_calls_even_if_the_event_is_idempotent():
+    interval = TimeInterval(start="2026-12-04T13:00:00Z", end="2026-12-04T13:45:00Z")
+    calendar = EvaluationCalendar({"ana": [interval]})
+    assert calendar.snapshot() == {"create_calls": 0, "cancel_calls": 0, "active_events": 0}
+    slot = AppointmentSlot(service_id="cleaning", dentist_id="ana", interval=interval)
+    operation = uuid4()
+    event = calendar.create_event(operation_id=operation, slot=slot)
+    assert calendar.create_event(operation_id=operation, slot=slot) == event
+    assert calendar.snapshot() == {"create_calls": 2, "cancel_calls": 0, "active_events": 1}
+    calendar.cancel_event(event)
+    calendar.cancel_event(event)
+    assert calendar.snapshot() == {"create_calls": 2, "cancel_calls": 2, "active_events": 0}
 
 
 def test_evaluation_records_actual_verified_state_and_reports_model_failure_fallback():
@@ -242,6 +274,7 @@ def test_evaluation_records_actual_verified_state_and_reports_model_failure_fall
                 "booked",
             ],
             expected_booking_status=[None, None, "verified", "verified", "verified"],
+            expected_turns=[None, None, None, {"same_booking_as": 3}, None],
         ),
         service,
         llm,
@@ -249,6 +282,7 @@ def test_evaluation_records_actual_verified_state_and_reports_model_failure_fall
     assert report["execution_status"] == "completed" and calendar.creates == 1
     assert all(turn["stage_check"]["passed"] for turn in report["turns"])
     assert all(turn["booking_check"]["passed"] for turn in report["turns"])
+    assert report["turns"][3]["checks"]["same_booking_as"]["passed"]
     assert report["turns"][-1]["interpretation_unavailable"] is True
     assert all(not turn["interpretation_unavailable"] for turn in report["turns"][:-1])
     operation = report["turns"][2]["state"]["booking_operation"]
@@ -258,7 +292,15 @@ def test_evaluation_records_actual_verified_state_and_reports_model_failure_fall
 
 
 @pytest.mark.parametrize(
-    "field, expected", [("expected_stage", "booked"), ("expected_booking_status", "verified")]
+    "field, expected",
+    [
+        ("expected_stage", "booked"),
+        ("expected_booking_status", "verified"),
+        (
+            "expected_turns",
+            {"calendar": {"create_calls": 1, "cancel_calls": 0, "active_events": 1}},
+        ),
+    ],
 )
 def test_runner_exits_with_failure_on_booking_expectation_mismatch(
     fake_llm, monkeypatch, tmp_path, field, expected
@@ -285,6 +327,10 @@ def test_runner_exits_with_failure_on_booking_expectation_mismatch(
     monkeypatch.setattr(eval_v1, "build_claude_client", lambda settings: fake_llm)
     monkeypatch.setattr("sys.argv", ["eval_v1", "--cases", str(cases), "--output", str(output)])
     assert eval_v1.main() == 1
+    if field == "expected_turns":
+        check = json.loads(output.read_text())["cases"][0]["turns"][0]["checks"]["calendar"]
+        assert check["actual"] == {"create_calls": 0, "cancel_calls": 0, "active_events": 0}
+        assert check["passed"] is False
 
 
 def test_service_update_is_saved_as_json_serializable_evaluation_evidence(
