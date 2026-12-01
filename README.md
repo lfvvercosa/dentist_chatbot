@@ -20,15 +20,17 @@ Streamlit  →  FastAPI /chat  →  ConversationService  →  Claude
 See [docs/v1-scope.md](docs/v1-scope.md) for the completed checklist and
 [docs/v1-decisions.md](docs/v1-decisions.md) for design choices, lessons, and limitations.
 
-V2 now includes **milestone 5: guarded mock booking through chat**. V2 remains in progress;
-Google test calendars and final release evaluation are milestones 6–7. See
-[the scope and implementation record](docs/v2-scope.md).
+V2 implements guarded booking and cancellation in chat, with mock calendars by default
+and dedicated Google test calendars as an opt-in. See [the scope and implementation
+record](docs/v2-scope.md) and [V2 decisions](docs/v2-decisions.md).
 
 The active app collects service, dentist, date/range, and time preferences, calculates checked
 demo options, and stores an exact selection. Python validates IDs, eligibility, hours, duration,
 timezone, and future starts. Missing details get one backend question at a time; explicit
 “any dentist/time” differs from unanswered. Corrections invalidate selection and approval.
 FAQs preserve the draft; configured escalation takes priority and clears pending authorization.
+When an exact request has no match, the reply identifies the service, dentist, date, and
+time and asks whether to try another time or date.
 
 Selection creates an immutable summary with a proposal UUID in `awaiting_confirmation`.
 The patient must confirm those exact details in a later turn. Bare consent, selection plus
@@ -45,10 +47,10 @@ Streamlit → FastAPI /chat → ConversationService (complete turn lock per conv
   backend result reply → accepted state/history → HTTP response
 ```
 
-Startup creates one shared in-memory MockCalendarService with separate initially empty
-calendars per dentist. AvailabilityService and BookingService share that mock and scheduling
-configuration. Created events enter busy reads. No Google or real-clinic calendar is connected.
-The evaluation runner also enables guarded mock booking.
+Startup defaults to one shared in-memory MockCalendarService with initially empty calendars
+per dentist. The Google test configuration substitutes one shared Google adapter. In each
+mode AvailabilityService and BookingService share the same calendar and scheduling
+configuration, and created events enter busy reads. The evaluation runner uses the mock.
 
 - `booked`: read-back matched the active event, operation, dentist, service, exact interval,
   and any known event ID. The backend reply shows stored details and a stable `DEMO-…`
@@ -63,11 +65,11 @@ After verified success, an explicitly separate request can start another appoint
 proposes `booking_request_update.action=new` with the current verified operation UUID. Python
 validates that binding and new preferences before archiving the old result in `completed_bookings`.
 Unmentioned preferences reset. This turn cannot also select or approve a booking. Ordinary
-repeats retain the existing result. Draft abandonment leaves earlier events intact; rescheduling
-and event cancellation are outside V2.
+repeats retain the existing result. Draft abandonment leaves earlier events intact.
+Cancellation of the current verified booking uses its own confirmation. Rescheduling is deferred.
 
 `booking_operation` is independent of the editable draft and saved before calendar I/O. Later
-failures cannot erase it. Prompts include this operation, verified history, mock mode, and whether
+failures cannot erase it. Prompts include this operation, verified history, calendar mode, and whether
 booking is enabled. A later model/decision failure with a protected operation returns its known
 backend status without accepting the failed message into history or writing again. Other model
 failures still return HTTP 503. Accepted history always saves the actual final reply.
@@ -465,6 +467,96 @@ If a request fails, the API terminal contains the underlying error; Streamlit sh
 503 response. See the walkthrough's troubleshooting notes. Claude receives an SDK-transformed
 schema; returned decisions still undergo full Pydantic validation.
 
+## Check a Google test calendar in Streamlit
+
+Create a private secondary calendar for a fictional dentist in Google Calendar. Add a timed
+**Busy** event during clinic hours and leave the guest list empty. Use the clinic timezone
+(`America/Sao_Paulo`) for the event. The same Google account can own all the test calendars.
+
+In a Google Cloud project, enable the Calendar API and create a **Web application** OAuth
+client. For an External app in Testing, add the calendar owner's Google account as a test user.
+Use `http://localhost:8000/google-calendar/oauth/callback` as the authorized redirect URI.
+Put `GOOGLE_CALENDAR_CLIENT_ID` and `GOOGLE_CALENDAR_CLIENT_SECRET` in your local `.env`.
+If you use a different localhost port, update the authorized URI and
+`GOOGLE_CALENDAR_REDIRECT_URI` together, along with the frontend's `CHAT_API_URL`.
+See [Google's web OAuth setup](https://developers.google.com/identity/protocols/oauth2/web-server).
+
+Run these commands in two terminals. Turning off API access logging keeps callback query
+parameters out of the terminal.
+
+```bash
+uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log
+uv run streamlit run frontend/streamlit_app.py --server.address localhost
+```
+
+1. Open **Google Calendar** from the Streamlit sidebar. Click **Connect Google Calendar**,
+   then **Continue to Google**. Sign in and allow calendar listing and free/busy lookup.
+2. Return to the original tab and click **Refresh connection**. Pick a dentist and a secondary
+   test calendar, then click **Save assignment**.
+3. Pick a service, date, and exact start time. **Check availability** displays Google's busy
+   intervals during clinic hours and whether the appointment fits. With a 10:00–11:00 busy
+   block, a 10:00 cleaning should be unavailable. Try 11:00 to check the endpoint boundary.
+   If the date falls in the next month, use the right arrow at the top of the date picker
+   to switch months.
+
+The Google connection and assignments are temporary and belong to the current Streamlit session
+and API process. After token expiry, sign in again in the same tab to recover assignments for
+calendars still accessible to that account. **Disconnect** clears the local connection and
+assignments. Patient chat uses mock calendars by default.
+
+## Book a fictional appointment on a Google test calendar
+
+Copy the exact calendar IDs from Google Calendar's settings for your three owned secondary
+test calendars. Add the dentist-to-calendar map to your local `.env`, using your own IDs:
+
+```dotenv
+GOOGLE_CALENDAR_TEST_CALENDARS='{"ana":"ana-test@group.calendar.google.com","bruno":"bruno-test@group.calendar.google.com","carla":"carla-test@group.calendar.google.com"}'
+```
+
+Restart the localhost API to load the map. In Streamlit, open **Google Calendar**, click
+**Connect Google Calendar** and **Continue to Google**, and approve calendar listing, free/busy,
+and event access for owned calendars. Then return to the original tab and click **Refresh
+connection**. The page displays the configured assignments. Remove the map and restart the API
+to return chat to mock mode.
+
+From the same tab, open chat and select **New conversation**. Request a fictional appointment,
+select an offered slot, confirm the exact summary, and ask again for the recorded outcome.
+Look on the assigned Google test calendar for the single **Big Smile Clinic demo appointment**
+matching the verified start and end. If the OAuth token expires, reconnect in the same
+Streamlit tab to preserve the conversation while the API process is running.
+
+Say **“Show my demo bookings”** to recover active app-created bookings from the configured
+Google test calendars, including bookings from earlier API processes. After a restart,
+restore the Google connection first. Each result includes its **DEMO-…** reference.
+
+Say **“Cancel DEMO-…”** to select a recovered booking, or **“Cancel that booking”** for the
+current verified booking in the same chat. Check the appointment summary and reply
+**“Yes, cancel that booking.”** The app reports success after checking that Google shows
+the exact event as cancelled or absent. You can ask for the result again.
+
+### Save the local Google connection
+
+For the single-operator Linux or WSL demo, add this to your local `.env` and restart FastAPI:
+
+```dotenv
+GOOGLE_CALENDAR_REFRESH_TOKEN_FILE=~/.local/state/dentist-chatbot/google-connection.json
+```
+
+Click **Connect Google Calendar** again and complete Google consent once to save the connection.
+FastAPI stores the refresh credential and a binding to the configured OAuth client and
+test-calendar map in an owner-only file outside the repository. During a session, access renews
+automatically. After restarting either server or opening a new tab, open **Google Calendar**
+and click **Restore saved Google connection**. **Disconnect** forgets the saved credential and
+disconnects the tabs using it. Keep this mode on localhost. Chat and booking operation state
+still live in API memory.
+
+With an External app in Google's Testing mode, consent must be renewed when the refresh token
+expires after seven days or if access is revoked. [Google OAuth token expiration](https://developers.google.com/identity/protocols/oauth2/#expiration)
+
+The booking adapter and the Streamlit-to-API flow can be exercised offline with
+`uv run pytest -q tests/test_google_calendar_client.py tests/test_google_chat_booking.py`.
+These tests stub Google and Claude and require no OAuth credentials.
+
 ## Call the API directly
 
 With the API running, open http://localhost:8000/docs (Swagger), or:
@@ -580,9 +672,11 @@ context, English/Portuguese replies, and instructions attempting to suppress esc
 
 ## Known limitations
 
-- Chat creates and verifies in-memory demo events only; no Google/real clinic calendar is
-  connected. Rescheduling and event cancellation are unavailable. Offers are unreserved snapshots;
-  the exact selected slot is rechecked before creation. There is no offer-age TTL.
+- Chat handles fictional appointments in mock calendars or opt-in Google test calendars.
+  Google mode can recover active demo bookings by reference. Mock cancellation applies to the
+  current verified booking in the same chat and API process. Rescheduling is deferred.
+  Offers are unreserved snapshots, and the exact selected slot
+  is rechecked before creation. There is no offer-age TTL.
 - Single-process locks coordinate shared services only. Restarts lose all mock events and
   operation tracking; there is no durable recovery or protection against external writers.
 - History belongs to one API process and disappears on restart. It has no length cap or

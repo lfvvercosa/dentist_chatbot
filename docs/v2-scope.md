@@ -21,19 +21,27 @@ proposal recorded in `c2708cc`; that proposal did not add any application functi
   lost creation responses, unreadable/mismatched verification, repeated approval, and new drafts.
   `scripts.try_chat_booking` demonstrates two verified demo events with uncertain-result recovery
   and no network. Offline PT/EN decisions are scripted; live interpretation is not evaluated yet.
-  Latest verification: **730 offline tests**, Ruff lint/format, whitespace checks, and the
+  Milestone 5 verification: **730 offline tests**, Ruff lint/format, whitespace checks, and the
   complete mock-chat demo pass.
-- **Remaining:** milestone 6 Google test-calendar authorization/adapter/integration checks;
-  milestone 7 recorded end-to-end evaluations, decisions, setup/limitations, clean-checkout
-  verification, and a separately authorized release. V2 is not complete or released.
-- **Next milestone:** Google integration, beginning with test-calendar authorization and
-  read-only availability. No Google access or paid live model evaluation was performed here.
+- **Milestone 6 live verified:** the Streamlit setup page connects to Google using desktop-browser
+  OAuth, assigns a secondary calendar to a dentist, and previews availability using Google
+  free/busy data and the existing scheduler. A live Streamlit check confirmed an occupied slot
+  and availability at the end of the same busy block on Ana's test calendar. The developer
+  completed the remaining assignment and Cleaning checks. Opt-in Google test booking is
+  wired through Streamlit, FastAPI, and the existing BookingService. Offline tests exercise
+  that route with Google and Claude stubbed. The first guarded live booking was verified
+  in chat and found on the assigned Google test calendar. Cancellation advanced to a separate
+  confirmation flow, and a live read recovered the existing booking after a restart.
+  **753 offline tests**, Ruff lint and formatting, and whitespace checks pass.
+- **Remaining:** milestone 7 covers final live interpretation evidence, clean-checkout
+  verification, and the V2 release.
 
 The dated foundation sections below describe behavior at each implementation slice, including
 historical read-only stages. **The current milestone-5 section supersedes their pending-work
 statements.** Omitting ConversationService's optional BookingService dependency still selects
-read-only construction for foundational tests/demos; the active app/evaluation runner enables
-mock writes. The public chat API remains unchanged.
+read-only construction for foundational tests/demos. The evaluation runner and default API use
+mock calendars. Google mode requires an authorized setup session header and uses the same
+chat request and response bodies.
 
 V1 remains the completed release tagged `v1.0` at `50cc705`, with package/API versions
 `1.0.0` and 64 release tests. Committing V2 work does not complete or release V2.
@@ -1126,10 +1134,126 @@ must satisfy the same CalendarService behavior without changing the workflow or 
 Keep live checks opt-in and outside ordinary pytest execution; document how to inspect and
 remove only events created by a test run. Mock mode remains runnable without Google credentials.
 
+### Read-only Streamlit preview
+
+The local setup screen starts a separate OAuth flow through FastAPI using a Web application client.
+The Google token stays in API memory, tied to the Streamlit session, and expires without a stored
+refresh token. Google calendar-list and free/busy scopes let the setup screen display available
+secondary calendars and store a temporary dentist-to-calendar assignment. FastAPI excludes the
+primary calendar and keeps each selection scoped to its own session.
+
+The preview reads the assigned calendar for the chosen clinic day, validates the busy response,
+and feeds that exact snapshot into AvailabilityService. Streamlit displays the busy intervals and
+the result for an exact service/start time. Failed Google reads produce an error and cannot appear
+as free time. The preview makes read-only calls. Chat uses the in-memory mock by default.
+See [the local setup instructions](../README.md#check-a-google-test-calendar-in-streamlit).
+
+On November 30, 2026, Streamlit showed Ana assigned to **Dra. Ana**. The live preview returned
+these results for **Initial consultation** on December 1, 2026 (`America/Sao_Paulo`):
+
+| Requested start | Google busy times shown | Streamlit result |
+| --- | --- | --- |
+| 10:00 | 10:00–11:00 | That appointment time is unavailable. |
+| 11:00 | 10:00–11:00 | 11:00–11:30 is available for Initial consultation. |
+
+The developer also confirmed completing the Cleaning checks at 10:00 and 11:00 and verifying
+the saved assignments for Bruno (**Dr. Bruno Lima**) and Carla (**Dra. Carla Mendes**).
+
+### Google Calendar adapter
+
+`GoogleCalendarService` takes an access token and an explicit mapping of dentists to dedicated
+test calendars. It shares the preview's free/busy reader. Before its first insert, it looks for
+the operation's event and verifies that the target is an owned secondary calendar. It derives
+the Google event ID from the operation UUID and writes the operation, dentist, and service IDs
+as private event properties. Events contain a fixed fictional title, exact start and end, and
+disabled default reminders. The insert omits guests and uses `sendUpdates=none`.
+[Google event insertion](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert)
+
+The adapter resolves a duplicate ID by reading the event and comparing its details. A lost
+response or unreadable insert result leaves the operation uncertain. The existing BookingService
+reads the event back and verifies its exact details before reporting success. Offline tests cover
+that guarded path, one insert across repeated confirmation and lost-response recovery, and
+rejection of a primary calendar. [Google Calendar API errors](https://developers.google.com/workspace/calendar/api/guides/errors)
+
+### Opt-in Google booking runtime
+
+Setting `GOOGLE_CALENDAR_TEST_CALENDARS` at startup selects the Google adapter for both
+availability and booking. The map supplies one distinct secondary test calendar ID for each
+configured dentist. OAuth requests `calendar.events.owned` in addition to calendar listing
+and free/busy. Sign-in completes only when the connected account has owner access to each
+configured secondary calendar. The setup page uses those same assignments for its preview.
+[Google Calendar OAuth scopes](https://developers.google.com/workspace/calendar/api/auth)
+
+The localhost chat route accepts the temporary Streamlit setup session header in Google mode.
+FastAPI binds that session for the synchronous turn, and every provider call checks its
+current authorization. The chat and booking services remain shared across turns, preserving
+the conversation lock and per-dentist check/insert/read-back lock. Conversation history is
+scoped to the authorized Streamlit session. Missing or unusable authorization
+blocks the turn before model interpretation. See [the booking setup instructions](../README.md#book-a-fictional-appointment-on-a-google-test-calendar).
+
+An optional local refresh-token file enables offline OAuth access for the single-operator demo.
+The file is outside Git with owner-only permissions, bound to the OAuth client and dedicated
+calendar map. A fresh browser session explicitly restores the saved connection. An expired
+access token renews during use, and the renewed grant must still cover the configured scopes
+and owned calendars. Google revocation or access expiry clears an unusable saved grant.
+Disconnect clears the local credential and sessions sharing it. Conversation and booking
+operation history still live in memory. See [saved connection setup](../README.md#save-the-local-google-connection).
+
+Offline Streamlit coverage selects an exact offer, proves selection alone performs no insert,
+confirms and reads back one Google event, then repeats the confirmation without another insert.
+It also verifies restoring across an API restart, refreshing on expiry, and clearing the
+saved connection on disconnect or invalid grant.
+
+On December 1, 2026, the live Streamlit chat rejected a cleaning with Ana at 10:00 on
+December 4, which overlaps her Google busy block. The backend recorded zero offers and no
+booking attempt. A subsequent reply update renders the requested service, dentist, date,
+and time for an exact request with no match. Offline English and Portuguese cases also
+verify that a time-only correction to 11:30 retains the other preferences.
+
+Later on December 1, the live chat verified a booking for Ana. An independent Google Calendar
+read found one confirmed **Big Smile Clinic demo appointment** on **Dra. Ana** on
+December 4, 2026, from 14:00 to 14:45 (`America/Sao_Paulo`), with zero attendees. That
+earlier demo appointment remains on Ana’s test calendar.
+
+### Demo booking recovery and cancellation
+
+Mock mode supports cancelling the current verified demo booking from the same conversation.
+Google mode also supports recovering active app-created test bookings across API restarts.
+An explicit lookup pages the configured owned secondary calendars and recognizes each booking
+by its app event ID, private operation/service/dentist metadata, and exact interval. Busy
+fixtures and cancelled events are excluded. Recovered records remain separate from the current
+booking draft. [Google Calendar event listing](https://developers.google.com/workspace/calendar/api/v3/reference/events/list)
+
+The model proposes a cancellation request using a saved operation ID or a public demo
+reference. Python issues a
+separate confirmation summary with the saved service, dentist, exact interval, and reference.
+Only a later confirmation of that summary can cancel the event. Decline discards the
+summary, and escalation takes priority. API restarts clear the conversation and pending consent.
+
+BookingService holds the same dentist lock for cancellation as for creation and records
+uncertainty before writing. The Google adapter checks the owned secondary calendar, exact
+event details, and absence of guests or recurrence. It sends a conditional delete with
+`If-Match` and `sendUpdates=none`. A fresh read must show the same event as cancelled or
+absent for the backend to report verified cancellation. After an uncertain write, follow-up
+checks read the same record without issuing another delete. [Google conditional modification](https://developers.google.com/workspace/calendar/api/guides/version-resources) · [Google event deletion](https://developers.google.com/workspace/calendar/api/v3/reference/events/delete)
+
+Offline tests cover consent binding, a declined and stale summary, a lost response followed by
+recovery, a changed Google event version, and repeat checks with one delete. Recovery tests
+cover pagination, unrelated fixtures, an API restart, an exact public reference, and checking
+an uncertain cancellation from another authorized chat. A live calendar read recovered the
+December 4 booking on Dra. Ana. A fresh chat generated its cancellation summary with scripted
+interpretation.
+
+The developer completed a fresh live Streamlit booking and cancellation check on December 1.
+The backend recorded one verified creation for the conversation, a follow-up with no booking
+write, and a verified cancellation. A separate Google read found a single app-created event
+on Bruno’s test calendar for December 2 at 10:00 (`America/Sao_Paulo`), with status
+`cancelled`. The developer reported the repeat-confirmation check worked.
+
 ## Out of scope
 
 - V3: LangGraph migration, PostgreSQL, durable checkpoints/business records, patient
-  verification, appointment lookup for returning patients, rescheduling/cancellation,
+  verification, patient appointment lookup, rescheduling and authenticated patient cancellation,
   and multi-agent orchestration.
   Internal event retrieval for V2 verification is not a patient-facing lookup feature.
 - V4: WhatsApp, Redis/Celery, Docker, cloud deployment, and operational messaging/reminders.
@@ -1202,7 +1326,7 @@ remaining implementation or live/manual evaluation; mock completion does not rel
 - [x] Definite write failure and creation-with-lost-response are exercised; verification
   failure cannot produce false success or a blind replacement booking.
 - [x] A lost HTTP reply followed by a retry returns the verified booking without another event.
-- [ ] The same journey works from Streamlit against Google test calendars; inspect the matching
+- [x] The same journey works from Streamlit against Google test calendars; inspect the matching
   event and verify repeated confirmation leaves one event for that operation.
 - [ ] Offline tests require neither API keys nor network; live LLM/calendar checks are opt-in.
   Behavioral evaluations use declared functional expectations; style judgments stay advisory.
