@@ -1,24 +1,56 @@
 """Render checked demo-calendar outcomes from backend values, independently of model prose."""
 
+from calendar import month_name
 from zoneinfo import ZoneInfo
 
 from app.core.clinic_config import ClinicConfig
 from app.llm.client import ResponseLanguage
 from app.schemas.appointment import AppointmentSlot
+from app.schemas.conversation import ConversationState
 from app.services.availability import SlotSearchError
+
+
+def no_slot_reply(
+    draft: ConversationState, clinic: ClinicConfig, language: ResponseLanguage
+) -> str:
+    dates = draft.date_preference
+    times = draft.time_preference
+    dentist_id = draft.dentist_preference.dentist_id
+    if (
+        draft.service_id is not None
+        and dentist_id is not None
+        and dates is not None
+        and dates.start_date == dates.end_date
+        and times is not None
+        and times.start_time is not None
+        and times.start_time == times.end_time
+    ):
+        service = next(item for item in clinic.services if item.id == draft.service_id)
+        dentist = next(item for item in clinic.dentists if item.id == dentist_id)
+        day = dates.start_date
+        start = times.start_time
+        clock_time = start.isoformat() if start.second or start.microsecond else f"{start:%H:%M}"
+        return (
+            f"{service.name} com {dentist.name} está indisponível às {clock_time} "
+            f"em {day:%d/%m/%Y}. Você prefere tentar outro horário ou outra data? "
+            "Nada foi agendado."
+            if language == "pt"
+            else f"{service.name} with {dentist.name} is unavailable at {clock_time} "
+            f"on {month_name[day.month]} {day.day}, {day.year}. "
+            "Would you like to try another time or date? Nothing has been booked."
+        )
+    return (
+        "Não encontrei horários na agenda de demonstração para essas preferências. "
+        "Você prefere mudar a data, o horário ou o profissional? Nada foi agendado."
+        if language == "pt"
+        else "I found no matching slots in the demo calendar for these preferences. "
+        "Would you like to change the date, time, or dentist? Nothing has been booked."
+    )
 
 
 def slot_offer_reply(
     slots: list[AppointmentSlot], clinic: ClinicConfig, language: ResponseLanguage
 ) -> str:
-    if not slots:
-        return (
-            "Não encontrei horários na agenda de demonstração para essas preferências. "
-            "Você prefere mudar a data, o horário ou o profissional? Nada foi agendado."
-            if language == "pt"
-            else "I found no matching slots in the demo calendar for these preferences. "
-            "Would you like to change the date, time, or dentist? Nothing has been booked."
-        )
     services = {service.id: service.name for service in clinic.services}
     dentists = {dentist.id: dentist.name for dentist in clinic.dentists}
     zone = ZoneInfo(clinic.timezone)

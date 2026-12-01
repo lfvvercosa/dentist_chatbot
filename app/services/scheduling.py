@@ -16,6 +16,7 @@ from app.services.preference_updates import PreferenceResolver
 from app.services.preferences import PreferenceStatus, missing_preference_reply
 from app.services.slot_offers import (
     calendar_read_error_reply,
+    no_slot_reply,
     slot_offer_reply,
     slot_search_error_reply,
 )
@@ -171,8 +172,8 @@ class SchedulingWorkflow:
             return slot_search_error_reply(exc, result.language), "invalid_search"
         except CalendarError:
             return calendar_read_error_reply(result.language), "read_error"
-        if draft.candidate_slots:
-            draft.stage = "offering_slots"
-            draft.slots_checked_at = now.astimezone(UTC)
-        outcome: AvailabilityOutcome = "found" if draft.candidate_slots else "none_found"
-        return slot_offer_reply(draft.candidate_slots, self._clinic, result.language), outcome
+        if not draft.candidate_slots:
+            return no_slot_reply(draft, self._clinic, result.language), "none_found"
+        draft.stage = "offering_slots"
+        draft.slots_checked_at = now.astimezone(UTC)
+        return slot_offer_reply(draft.candidate_slots, self._clinic, result.language), "found"

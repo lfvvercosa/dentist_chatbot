@@ -194,6 +194,47 @@ def test_no_matching_slots_is_a_normal_distinct_reply(make_service, fake_llm, la
     assert "availability=none_found offered_slots=0" in caplog.text
 
 
+@pytest.mark.parametrize(
+    "language, unavailable",
+    [
+        (
+            "en",
+            "Cleaning with Dr. Ana Souza is unavailable at 10:00 on December 4, 2026. "
+            "Would you like to try another time or date? Nothing has been booked.",
+        ),
+        (
+            "pt",
+            "Cleaning com Dr. Ana Souza está indisponível às 10:00 em 04/12/2026. "
+            "Você prefere tentar outro horário ou outra data? Nada foi agendado.",
+        ),
+    ],
+)
+def test_exact_unavailable_reply_describes_request_and_allows_time_correction(
+    make_service, fake_llm, language, unavailable
+):
+    busy = TimeInterval(start="2026-12-04T10:00:00-03:00", end="2026-12-04T11:30:00-03:00")
+    service, calendar, _ = make_service(periods=[busy])
+    fill(fake_llm, day="2026-12-04")
+    fake_llm.language = language
+    fake_llm.service_update = ServicePreferenceUpdate(action="set", service_id="cleaning")
+    fake_llm.time_update = TimePreferenceUpdate(
+        action="set", preference=TimePreference(kind="window", start_time="10:00", end_time="10:00")
+    )
+    assert service.handle_message("one", "Exact cleaning request") == unavailable
+    state = service._states["one"]
+    assert state.candidate_slots == [] and state.booking_operation is None
+
+    keep(fake_llm)
+    fake_llm.time_update = TimePreferenceUpdate(
+        action="set", preference=TimePreference(kind="window", start_time="11:30", end_time="11:30")
+    )
+    reply = service.handle_message("one", "11:30 instead")
+    assert "2026-12-04 11:30:00-03:00" in reply
+    assert len(calendar.calls) == 2 and len(state.candidate_slots) == 1
+    slot = state.candidate_slots[0]
+    assert (slot.service_id, slot.dentist_id, slot.interval.start) == ("cleaning", "ana", busy.end)
+
+
 @pytest.mark.parametrize("language", ["pt", "en"])
 def test_read_failure_clears_stale_offers_preserves_draft_and_can_recover(
     make_service, fake_llm, language, caplog
