@@ -7,7 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas.calendar import TimeInterval
-from app.services.calendar import CalendarError, CalendarService, MockCalendarService
+from app.services.calendars.calendar import CalendarError, CalendarService, MockCalendarService
 
 
 def interval(start: int, end: int) -> TimeInterval:

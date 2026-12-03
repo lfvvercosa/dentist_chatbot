@@ -30,7 +30,7 @@ ConversationStage = Literal[
 
 
 class ConversationState(BaseModel):
-    """State for one conversation, stored in memory by ConversationService."""
+    """Message history and scheduling state for one conversation."""
 
     model_config = ConfigDict(extra="forbid")
 

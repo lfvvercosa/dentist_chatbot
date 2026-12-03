@@ -14,9 +14,9 @@ from app.schemas.appointment import AppointmentSlot, BookingProposal
 from app.schemas.booking import BookingOperation
 from app.schemas.calendar import CalendarEvent
 from app.schemas.conversation import ConversationState
-from app.services.availability import AvailabilityService, SlotSearchError
-from app.services.booking_verification import verify_booking_operation
-from app.services.calendar import CalendarError, CalendarService, CalendarWriteRejected
+from app.services.booking.verification import verify_booking_operation
+from app.services.calendars.calendar import CalendarError, CalendarService, CalendarWriteRejected
+from app.services.scheduling.availability import AvailabilityService, SlotSearchError
 
 logger = logging.getLogger(__name__)
 
@@ -66,14 +66,16 @@ class BookingService:
             service.id: set(service.dentist_ids) for service in clinic.services
         }
 
-    def recover_bookings(self, state: ConversationState) -> list[BookingOperation]:
+    def recover_bookings(
+        self, state: ConversationState, *, use_cached_cancellations: bool = True
+    ) -> list[BookingOperation]:
         """Read live demo events into history without replacing the current chat operation."""
         events = self._calendar.list_demo_events()
         archived = {booking.operation_id: booking for booking in state.completed_bookings}
         current = state.booking_operation
         current_id = current.operation_id if current is not None else None
         with self._registry_lock:
-            cancellations = dict(self._cancellations)
+            cancellations = dict(self._cancellations) if use_cached_cancellations else {}
         recovered = []
         for event in events:
             if event.dentist_id not in self._service_dentists.get(event.service_id, ()):
@@ -132,7 +134,9 @@ class BookingService:
             for item in state.completed_bookings
         ]
 
-    def execute(self, state: ConversationState) -> BookingExecutionResult:
+    def execute(
+        self, state: ConversationState, *, save_before_write: Callable[[], None] | None = None
+    ) -> BookingExecutionResult:
         """Require approved exact state, recheck/create under a dentist lock, then verify.
 
         An attached in_progress/unknown operation is reconciled before inspecting any new
@@ -168,8 +172,9 @@ class BookingService:
             return BookingExecutionResult("invalid_slot")
         with guard:
             # A simultaneous execution may have bound this same conversation while waiting.
-            if state.booking_operation is not None and state.booking_operation.status != "failed":
-                return self._resume(state, state.booking_operation)
+            previous_operation = state.booking_operation
+            if previous_operation is not None and previous_operation.status != "failed":
+                return self._resume(state, previous_operation)
             # Register before any I/O. Rejected/stale proposals are terminal too: the caller
             # must obtain a fresh summary/approval rather than retry an old rejected slot.
             with self._registry_lock:
@@ -201,6 +206,15 @@ class BookingService:
             write_now = self._clock()
             if write_now.utcoffset() is None or proposal.slot.interval.start <= write_now:
                 return self._reject_before_write(state, operation, "invalid_slot")
+            if save_before_write is not None:
+                try:
+                    save_before_write()
+                except Exception:
+                    # Release the in-memory registration so a retry can reload the database state.
+                    with self._registry_lock:
+                        del self._operations[proposal.proposal_id]
+                        state.booking_operation = previous_operation
+                    raise
             try:
                 event = self._calendar.create_event(
                     operation_id=operation.operation_id, slot=proposal.slot
@@ -218,7 +232,12 @@ class BookingService:
             return self._save(state, verify_booking_operation(operation, self._calendar))
 
     def cancel(
-        self, state: ConversationState, *, operation_id: UUID, approval_id: UUID | None
+        self,
+        state: ConversationState,
+        *,
+        operation_id: UUID,
+        approval_id: UUID | None,
+        save_before_write: Callable[[], None] | None = None,
     ) -> Literal["cancelled", "unknown", "rejected"]:
         operation = state.verified_booking(operation_id)
         if operation is None:
@@ -231,8 +250,10 @@ class BookingService:
             current = state.verified_booking(operation_id)
             if current is None or current.event_id is None:
                 return "rejected"
-            with self._registry_lock:
-                saved_status = self._cancellations.get(operation_id, current.cancellation_status)
+            saved_status = current.cancellation_status
+            if save_before_write is None:
+                with self._registry_lock:
+                    saved_status = self._cancellations.get(operation_id, saved_status)
             if saved_status == "cancelled":
                 self._save_cancellation(state, current, "cancelled")
                 return "cancelled"
@@ -254,6 +275,12 @@ class BookingService:
                 ):
                     return "rejected"
                 self._save_cancellation(state, current, "unknown")
+                if save_before_write is not None:
+                    try:
+                        save_before_write()
+                    except Exception:
+                        self._save_cancellation(state, current, "none")
+                        raise
                 try:
                     self._calendar.cancel_event(expected)
                 except CalendarWriteRejected:

@@ -18,11 +18,11 @@ from app.llm.claude import ClaudeClient
 from app.main import app
 from app.prompts.system_prompt import build_system_prompt
 from app.schemas.assistant import AssistantDecision
-from app.services.availability import AvailabilityService
-from app.services.booking import BookingService
-from app.services.calendar import CalendarError, MockCalendarService
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import CalendarError, MockCalendarService
 from app.services.conversation import ConversationService
 from app.services.escalation import EscalationService
+from app.services.scheduling.availability import AvailabilityService
 
 
 def decision(**updates) -> AssistantDecision:

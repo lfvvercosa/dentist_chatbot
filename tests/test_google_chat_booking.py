@@ -27,7 +27,7 @@ from app.schemas.appointment import (
     TimePreferenceUpdate,
 )
 from app.schemas.booking import CancellationUpdate
-from app.services.google_calendar_client import GoogleCalendarService
+from app.services.calendars.google_client import GoogleCalendarService
 
 APP = Path(__file__).parents[1] / "frontend" / "streamlit_app.py"
 BASE = "/google-calendar"
@@ -472,7 +472,7 @@ def test_recovers_existing_google_bookings_after_restart_without_duplicate_cance
 def test_saved_connection_restores_after_server_restart_and_renews_in_chat(
     run_backend, monkeypatch, tmp_path, fake_llm
 ):
-    module = importlib.import_module("app.services.google_calendar")
+    module = importlib.import_module("app.services.calendars.google_setup")
     now = [10000.0]
     monkeypatch.setattr(module, "monotonic", lambda: now[0])
     path = tmp_path / "private" / "google.json"

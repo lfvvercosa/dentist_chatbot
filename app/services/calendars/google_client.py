@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.schemas.appointment import AppointmentSlot
 from app.schemas.calendar import CalendarEvent, TimeInterval
-from app.services.calendar import (
+from app.services.calendars.calendar import (
     CalendarError,
     CalendarService,
     CalendarWriteRejected,

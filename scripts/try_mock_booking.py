@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from app.core.clinic_config import load_clinic_config
 from app.schemas.appointment import AppointmentSlot
 from app.schemas.calendar import TimeInterval
-from app.services.calendar import CalendarService, MockCalendarService
+from app.services.calendars.calendar import CalendarService, MockCalendarService
 
 
 def main() -> None:

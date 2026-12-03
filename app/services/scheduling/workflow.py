@@ -9,20 +9,24 @@ from app.core.clinic_config import ClinicConfig
 from app.llm.client import LLMResult, ResponseLanguage
 from app.schemas.booking import BookingOperation, CancellationProposal, CancellationUpdate
 from app.schemas.conversation import ConversationState
-from app.services.availability import AvailabilityService, SlotSearchError
-from app.services.booking_replies import cancellation_summary_reply, operation_reply
-from app.services.calendar import CalendarError
-from app.services.confirmation import clear_booking, resolve_confirmation, withdraw_booking
+from app.services.calendars.calendar import CalendarError
 from app.services.escalation import EscalationService
-from app.services.preference_updates import PreferenceResolver
-from app.services.preferences import PreferenceStatus, missing_preference_reply
-from app.services.slot_offers import (
+from app.services.scheduling.availability import AvailabilityService, SlotSearchError
+from app.services.scheduling.booking_replies import cancellation_summary_reply, operation_reply
+from app.services.scheduling.confirmation import (
+    clear_booking,
+    resolve_confirmation,
+    withdraw_booking,
+)
+from app.services.scheduling.preference_updates import PreferenceResolver
+from app.services.scheduling.preferences import PreferenceStatus, missing_preference_reply
+from app.services.scheduling.slot_offers import (
     calendar_read_error_reply,
     no_slot_reply,
     slot_offer_reply,
     slot_search_error_reply,
 )
-from app.services.slot_selection import resolve_slot_selection
+from app.services.scheduling.slot_selection import resolve_slot_selection
 
 AvailabilityOutcome = Literal["not_searched", "found", "none_found", "invalid_search", "read_error"]
 

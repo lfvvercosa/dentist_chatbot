@@ -79,17 +79,11 @@ def test_failed_reply_shows_an_error_and_is_not_kept(backend):
     assert at.session_state.messages == []
 
 
-@pytest.mark.parametrize("setting,expected", [(None, 70), ("0", None), ("300", 300)])
-def test_configurable_request_timeout_keeps_successful_conversation(
-    backend, monkeypatch, setting, expected
-):
-    monkeypatch.delenv("CHAT_API_TIMEOUT_SECONDS", raising=False)
-    if setting is not None:
-        monkeypatch.setenv("CHAT_API_TIMEOUT_SECONDS", setting)
+def test_chat_requests_wait_without_a_timeout(backend):
     at = AppTest.from_file(APP_PATH).run()
     send(at, "Hi")
     send(at, "Continue")
-    assert backend.timeouts == [expected, expected]
+    assert backend.timeouts == [None, None]
     assert backend.bodies[0]["conversation_id"] == backend.bodies[1]["conversation_id"]
     assert [message["content"] for message in at.session_state.messages] == [
         "Hi",

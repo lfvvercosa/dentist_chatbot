@@ -24,9 +24,9 @@ from app.schemas.appointment import (
     TimePreferenceUpdate,
 )
 from app.schemas.calendar import TimeInterval
-from app.services.availability import AvailabilityService
-from app.services.calendar import CalendarError, MockCalendarService
+from app.services.calendars.calendar import CalendarError, MockCalendarService
 from app.services.conversation import ConversationService
+from app.services.scheduling.availability import AvailabilityService
 
 ZONE = ZoneInfo("America/Sao_Paulo")
 NOW = datetime(2026, 11, 18, 9, tzinfo=ZONE)

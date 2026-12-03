@@ -12,14 +12,15 @@ from app.core.clinic_config import load_clinic_config
 from app.core.scheduling_config import load_scheduling_config
 from app.core.settings import Settings
 from app.llm.claude import build_claude_client
+from app.persistence.conversations import open_postgres_persistence
 from app.prompts.system_prompt import build_system_prompt
-from app.services.availability import AvailabilityService
-from app.services.booking import BookingService
-from app.services.calendar import MockCalendarService
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import MockCalendarService
+from app.services.calendars.google_client import GoogleCalendarService
+from app.services.calendars.google_setup import GoogleCalendarSetup
 from app.services.conversation import ConversationService
 from app.services.escalation import EscalationService
-from app.services.google_calendar import GoogleCalendarSetup
-from app.services.google_calendar_client import GoogleCalendarService
+from app.services.scheduling.availability import AvailabilityService
 
 # uvicorn configures only its own loggers; without this, our INFO lines are dropped.
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -43,6 +44,11 @@ async def lifespan(app: FastAPI):
             "Google test booking requires the local Google OAuth client ID and secret."
         )
     with ExitStack() as resources:
+        store, checkpointer = None, None
+        if database_url := settings.conversation_database_url:
+            store, checkpointer = resources.enter_context(
+                open_postgres_persistence(database_url.get_secret_value())
+            )
         setup = None
         calendar = MockCalendarService({dentist.id: [] for dentist in config.dentists})
         if client_id and client_secret:
@@ -75,10 +81,12 @@ async def lifespan(app: FastAPI):
             availability=app.state.availability_service,
             booking=app.state.booking_service,
             calendar_mode="google_test" if test_calendars else "mock",
+            store=store,
+            checkpointer=checkpointer,
         )
         yield
 
 
-app = FastAPI(title="Big Smile Clinic Assistant API", version="2.0.0", lifespan=lifespan)
+app = FastAPI(title="Big Smile Clinic Assistant API", version="3.0.0.dev0", lifespan=lifespan)
 app.include_router(router)
 app.include_router(google_calendar_router)

@@ -6,7 +6,11 @@ from app.core.clinic_config import ClinicConfig
 from app.llm.client import LLMResult
 from app.schemas.appointment import BookingProposal
 from app.schemas.conversation import ConversationState
-from app.services.slot_offers import approved_slot_reply, invalid_slot_reply, selected_slot_reply
+from app.services.scheduling.slot_offers import (
+    approved_slot_reply,
+    invalid_slot_reply,
+    selected_slot_reply,
+)
 
 
 def resolve_slot_selection(

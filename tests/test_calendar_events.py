@@ -14,13 +14,13 @@ from app.schemas.appointment import (
     TimePreference,
 )
 from app.schemas.calendar import CalendarEvent, TimeInterval
-from app.services.availability import AvailabilityService
-from app.services.calendar import (
+from app.services.calendars.calendar import (
     CalendarError,
     CalendarService,
     CalendarWriteRejected,
     MockCalendarService,
 )
+from app.services.scheduling.availability import AvailabilityService
 
 OPERATION_ID = UUID("00000000-0000-4000-8000-000000000001")
 

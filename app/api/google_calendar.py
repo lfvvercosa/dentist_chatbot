@@ -8,9 +8,9 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app.core.clinic_config import Slug
-from app.services.availability import SlotSearchError
-from app.services.calendar import CalendarError
-from app.services.google_calendar import CalendarSetupError, GoogleCalendarSetup
+from app.services.calendars.calendar import CalendarError
+from app.services.calendars.google_setup import CalendarSetupError, GoogleCalendarSetup
+from app.services.scheduling.availability import SlotSearchError
 
 router = APIRouter(prefix="/google-calendar")
 SessionId = Annotated[str, Header(alias="X-Calendar-Session", pattern=r"^[\w-]{43}$")]

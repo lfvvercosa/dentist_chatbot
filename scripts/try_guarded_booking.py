@@ -15,9 +15,9 @@ from app.schemas.appointment import (
     TimePreference,
 )
 from app.schemas.conversation import ConversationState
-from app.services.availability import AvailabilityService
-from app.services.booking import BookingService
-from app.services.calendar import MockCalendarService
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import MockCalendarService
+from app.services.scheduling.availability import AvailabilityService
 
 
 def main() -> None:

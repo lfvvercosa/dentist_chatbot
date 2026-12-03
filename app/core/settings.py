@@ -22,6 +22,8 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 60.0  # SDK default is 10 min, far too long for a chat UI
     llm_max_retries: int = 2  # SDK retries 429/5xx/connection errors with backoff
 
+    conversation_database_url: SecretStr | None = None
+
     google_calendar_client_id: str = ""
     google_calendar_client_secret: SecretStr | None = None
     google_calendar_redirect_uri: str = "http://localhost:8000/google-calendar/oauth/callback"

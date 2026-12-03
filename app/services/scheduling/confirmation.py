@@ -6,7 +6,7 @@ from app.core.clinic_config import ClinicConfig
 from app.llm.client import LLMResult, ResponseLanguage
 from app.schemas.appointment import DentistPreference
 from app.schemas.conversation import ConversationState
-from app.services.slot_offers import approved_slot_reply, selected_slot_reply
+from app.services.scheduling.slot_offers import approved_slot_reply, selected_slot_reply
 
 
 def clear_booking(state: ConversationState) -> ConversationState:

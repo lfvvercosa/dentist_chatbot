@@ -6,7 +6,7 @@ import pytest
 
 from app.schemas.appointment import AppointmentSlot
 from app.schemas.calendar import TimeInterval
-from app.services.calendar import (
+from app.services.calendars.calendar import (
     CalendarError,
     CalendarWriteRejected,
     CalendarWriteUnknown,

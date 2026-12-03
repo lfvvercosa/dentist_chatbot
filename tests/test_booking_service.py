@@ -18,8 +18,8 @@ from app.schemas.appointment import (
 )
 from app.schemas.calendar import TimeInterval
 from app.schemas.conversation import ConversationState
-from app.services.booking import BookingService
-from app.services.calendar import (
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import (
     CalendarError,
     CalendarWriteRejected,
     CalendarWriteUnknown,

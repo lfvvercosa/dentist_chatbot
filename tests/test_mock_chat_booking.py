@@ -32,15 +32,15 @@ from app.schemas.appointment import (
     TimePreference,
     TimePreferenceUpdate,
 )
-from app.services.availability import AvailabilityService
-from app.services.booking import BookingService
-from app.services.calendar import (
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import (
     CalendarError,
     CalendarWriteRejected,
     CalendarWriteUnknown,
     MockCalendarService,
 )
 from app.services.conversation import ConversationService
+from app.services.scheduling.availability import AvailabilityService
 
 
 class DecisionLLM(LLMClient):
@@ -502,10 +502,16 @@ def test_later_model_failure_returns_recorded_result_without_accepting_failed_tu
     state = pending(r)
     r.conversation.handle_message("one", "confirm")
     before = state.model_copy(deep=True)
+    r.llm.language = "pt"
+    r.conversation.handle_message("two", "another conversation")
     r.llm.error = True
     reply = r.conversation.handle_message("one", "uninterpretable retry")
     assert "could not interpret" in reply and "confirmed and verified" in reply
     assert state == before and len(r.calendar.creates) == 1
+    for conversation_id, language in [("one", "en"), ("two", "pt")]:
+        snapshot = r.conversation._graph.get_state({"configurable": {"thread_id": conversation_id}})
+        assert snapshot.values == {"language": language}
+        assert snapshot.next == ()
 
 
 @pytest.mark.parametrize("same_conversation", [True, False])

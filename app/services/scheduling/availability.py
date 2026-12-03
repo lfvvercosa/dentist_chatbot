@@ -13,7 +13,7 @@ from app.schemas.appointment import (
     TimePreference,
 )
 from app.schemas.calendar import TimeInterval
-from app.services.calendar import CalendarService
+from app.services.calendars.calendar import CalendarService
 
 
 class SlotSearchError(ValueError):

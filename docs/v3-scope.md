@@ -1,0 +1,93 @@
+# V3 scope
+
+The [V3 roadmap](../documents/02_FOUR_VERSION_ROADMAP.md#v3--langgraph-durable-state-and-multi-agent-orchestration)
+starts with LangGraph and in-memory checkpoints. The offline V2 release suite at `18f52c4`
+is the behavior baseline.
+
+## First slice
+
+`POST /chat` enters `ConversationService` and acquires the existing per-conversation lock.
+LangGraph runs `plan_turn`, which calls the existing LLM adapter and Python scheduling workflow.
+A valid plan goes to `complete_turn`, where the existing services apply the draft, execute any
+guarded calendar action, and save the final backend reply. If interpretation fails and a booking
+operation is protected, the graph returns the recorded-status reply using the last accepted
+language. Other interpretation failures still produce HTTP 503.
+
+`InMemorySaver` uses `thread_id = conversation_id` as received by the service. Google test mode
+uses the route's existing session-scoped conversation key. The last accepted reply language is
+the checkpointed application state. Messages and appointment state live in the existing
+`ConversationState` so booking and cancellation operations can be registered and verified under
+the same guards as V2. Model results and replies are carried in untracked channels during a turn.
+Each HTTP request starts at `plan_turn` with the current message. The in-memory state and
+checkpoints are lost when the API process restarts.
+
+### Offline verification
+
+All 761 tests passed against both the V2 baseline and the V3 development build. The offline
+demo output matched exactly across both builds. It verified two bookings across ten turns,
+including recovery after a simulated read-back failure.
+
+- Run `uv run --offline --locked pytest -q` to exercise the V2 behavior suite through the graph,
+  including the `/chat` contract, booking and cancellation guards, and conversation serialization.
+- The booking fallback test checks that an English conversation retains its checkpoint language
+  after a later Portuguese turn in another thread. It also checks that the failed turn adds no
+  history or calendar write.
+- Run `uv run --offline --locked python -m scripts.try_chat_booking` to see the same mock booking
+  and recovery scenario as V2.
+
+## Code layout
+
+[`ConversationService`](../app/services/conversation.py) runs the two LangGraph nodes and connects
+the model, scheduling workflow, and booking service.
+
+| Package | Responsibility |
+| --- | --- |
+| [`app/services/scheduling/`](../app/services/scheduling/) | Validate preferences and confirmation, search availability, and decide what to do next. |
+| [`app/services/booking/`](../app/services/booking/) | Carry out approved calendar writes, then verify or reconcile the result. |
+| [`app/services/calendars/`](../app/services/calendars/) | Calendar interface, mock and Google adapters, and Google connection setup. |
+| [`app/persistence/`](../app/persistence/) | Store and load conversation snapshots and appointment records in PostgreSQL. |
+
+## PostgreSQL restart recovery
+
+Set `CONVERSATION_DATABASE_URL` to enable PostgreSQL. At startup, FastAPI creates the conversation
+and appointment tables and runs LangGraph's checkpoint migrations.
+
+| Table | Data |
+| --- | --- |
+| `dentist_conversations` | One JSONB snapshot per conversation with accepted messages, the scheduling draft, `booking_operation_id`, and `completed_booking_ids`. |
+| `appointments` | One row per `operation_id` with the approved slot, dentist, service, provider event ID, and booking and cancellation statuses. |
+| LangGraph checkpoint tables | The graph's checkpoints store the last accepted reply language under the conversation thread key. |
+
+On startup, existing snapshots with embedded booking records are migrated to appointment rows and
+rewritten to use operation IDs. The application loads those rows by ID when resuming a conversation.
+When the database URL is unset, the app uses in-memory state and checkpoints.
+
+For a local demo database, run:
+
+```bash
+docker run -d --name dentist-chatbot-db \
+  -p 127.0.0.1:55432:5432 \
+  -e POSTGRES_PASSWORD=dentist-local -e POSTGRES_DB=dentist_chatbot \
+  -v dentist-chatbot-pg-data:/var/lib/postgresql/data postgres:15
+uv sync --locked
+```
+
+Set the following in the local `.env`:
+
+```dotenv
+CONVERSATION_DATABASE_URL=postgresql://postgres:dentist-local@127.0.0.1:55432/dentist_chatbot
+```
+
+Send **“Quero uma limpeza”** through Streamlit, restart FastAPI, and send **“Qualquer dentista”**
+in the same tab. The chatbot should remember the cleaning and ask for a date. A new conversation
+ID starts a fresh draft. Google test mode scopes state to its authorized calendar session.
+
+The service commits the appointment row and its conversation reference together before a calendar
+write. It updates the same row after verification. If the API stops after the write, the next turn
+can look up the same operation in a persistent calendar. The default mock calendar's events live in
+the API process and disappear on restart.
+
+To run the PostgreSQL integration tests, set `TEST_CONVERSATION_DATABASE_URL` to a local test
+database where the user can create schemas, then run
+`uv run --locked pytest -q tests/test_postgres_conversation.py`. The tests create and remove
+their own schemas and use a fake Claude client.

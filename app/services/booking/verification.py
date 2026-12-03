@@ -2,7 +2,7 @@
 
 from app.schemas.booking import BookingOperation
 from app.schemas.calendar import CalendarEvent
-from app.services.calendar import CalendarError, CalendarService
+from app.services.calendars.calendar import CalendarError, CalendarService
 
 
 def verify_booking_operation(

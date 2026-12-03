@@ -38,20 +38,20 @@ Streamlit → FastAPI route → ConversationService → LLMClient → Claude
 | `app/schemas/appointment.py` | V2 preference proposals/values, demo period bounds, and immutable AppointmentSlot candidates with exact intervals |
 | `app/api/routes.py` | Thin routes; service injected with `Depends()` |
 | `app/services/conversation.py` | Channel-independent entry point: serialize complete turns per conversation, capture clock, call LLM, run workflow, commit state/history, and log metadata |
-| `app/services/scheduling.py` | SchedulingWorkflow routes escalation/FAQ/booking, chooses follow-up/search replies, and returns a proposed TurnOutcome |
-| `app/services/preference_updates.py` | PreferenceResolver merges and validates proposals on a detached booking draft, returning completeness and clarification data |
-| `app/services/preferences.py` | Pure completeness/compatibility assessment and localized missing-detail/conflict/expired-preference replies |
+| `app/services/scheduling/workflow.py` | SchedulingWorkflow routes escalation/FAQ/booking, chooses follow-up/search replies, and returns a proposed TurnOutcome |
+| `app/services/scheduling/preference_updates.py` | PreferenceResolver merges and validates proposals on a detached booking draft, returning completeness and clarification data |
+| `app/services/scheduling/preferences.py` | Pure completeness/compatibility assessment and localized missing-detail/conflict/expired-preference replies |
 | `app/schemas/booking.py` | Immutable BookingOperation: operation UUID, exact proposal, status, and known event ID; saved on canonical conversation state before calendar I/O |
 | `app/schemas/calendar.py` | Immutable UTC TimeInterval values with inclusive starts/exclusive ends, and CalendarEvent records with operation/event IDs, exact details, and status |
-| `app/services/booking.py` | Shared BookingService: require approved state, serialize by dentist, remember operations, recheck/create/verify, and reconcile repeats without new writes |
-| `app/services/booking_turn.py` | Execute accepted booking actions on canonical state and select final verified/unknown/failure replies |
-| `app/services/booking_replies.py` | PT/EN backend booking outcomes grounded in operation records, with demo references |
-| `app/services/booking_verification.py` | Read back an operation and compare exact active event details, returning a detached verified/unknown record without writes or retries |
-| `app/services/calendar.py` | CalendarService busy/create/retrieve contracts and mock; registered dentists, busy reads including created events, stable operation repeat protection, and read/write failure simulation |
-| `app/services/availability.py` | AvailabilityService.find_slots/is_slot_available: shared exact candidate validation, bounded offers, and selected-dentist rechecks through CalendarService |
-| `app/services/slot_offers.py` | Backend PT/EN demo options, exact selection summaries, invalid-choice and search/read outcomes |
-| `app/services/slot_selection.py` | Resolve/retain exact saved choices, create fresh summary revisions, and render confirmation questions without calendar reads |
-| `app/services/confirmation.py` | Bind approval to an unchanged pre-turn proposal, discard refused/abandoned drafts, and clear scheduling fields |
+| `app/services/booking/service.py` | Shared BookingService: require approved state, serialize by dentist, remember operations, recheck/create/verify, and reconcile repeats without new writes |
+| `app/services/booking/turn.py` | Execute accepted booking actions on canonical state and select final verified/unknown/failure replies |
+| `app/services/scheduling/booking_replies.py` | PT/EN backend booking outcomes grounded in operation records, with demo references |
+| `app/services/booking/verification.py` | Read back an operation and compare exact active event details, returning a detached verified/unknown record without writes or retries |
+| `app/services/calendars/calendar.py` | CalendarService busy/create/retrieve contracts and mock; registered dentists, busy reads including created events, stable operation repeat protection, and read/write failure simulation |
+| `app/services/scheduling/availability.py` | AvailabilityService.find_slots/is_slot_available: shared exact candidate validation, bounded offers, and selected-dentist rechecks through CalendarService |
+| `app/services/scheduling/slot_offers.py` | Backend PT/EN demo options, exact selection summaries, invalid-choice and search/read outcomes |
+| `app/services/scheduling/slot_selection.py` | Resolve/retain exact saved choices, create fresh summary revisions, and render confirmation questions without calendar reads |
+| `app/services/scheduling/confirmation.py` | Bind approval to an unchanged pre-turn proposal, discard refused/abandoned drafts, and clear scheduling fields |
 | `app/services/escalation.py` | Selects configured guidance from a validated LLM decision; never matches symptom keywords |
 | `config/escalation.yaml` | Portuguese/English urgent and emergency templates, rendered with contacts from clinic config |
 | `app/llm/client.py` | Provider-neutral `LLMClient` abstract base class, `ChatMessage`, `LLMResult`, `LLMError` |

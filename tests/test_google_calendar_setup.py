@@ -10,7 +10,7 @@ from streamlit.testing.v1 import AppTest
 
 from app.core.scheduling_config import load_scheduling_config
 from app.main import app
-from app.services.google_calendar import GoogleCalendarSetup
+from app.services.calendars.google_setup import GoogleCalendarSetup
 
 APP = Path(__file__).parents[1] / "frontend" / "streamlit_app.py"
 BASE = "/google-calendar"

@@ -7,7 +7,7 @@ from app.core.clinic_config import ClinicConfig
 from app.llm.client import ResponseLanguage
 from app.schemas.appointment import AppointmentSlot
 from app.schemas.conversation import ConversationState
-from app.services.availability import SlotSearchError
+from app.services.scheduling.availability import SlotSearchError
 
 
 def no_slot_reply(

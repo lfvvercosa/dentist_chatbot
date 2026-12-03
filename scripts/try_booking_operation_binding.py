@@ -15,10 +15,10 @@ from app.schemas.appointment import (
     TimePreference,
 )
 from app.schemas.conversation import ConversationState
-from app.services.availability import AvailabilityService
-from app.services.booking import BookingService
-from app.services.calendar import CalendarError, MockCalendarService
-from app.services.confirmation import clear_booking
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import CalendarError, MockCalendarService
+from app.services.scheduling.availability import AvailabilityService
+from app.services.scheduling.confirmation import clear_booking
 
 
 class ReadFailureCalendar(MockCalendarService):

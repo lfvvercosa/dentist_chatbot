@@ -38,11 +38,11 @@ from app.schemas.assistant import AssistantDecision
 from app.schemas.calendar import CalendarEvent, TimeInterval
 from app.schemas.chat import ConversationId, MessageText
 from app.schemas.conversation import ConversationStage, ConversationState
-from app.services.availability import AvailabilityService
-from app.services.booking import BookingService
-from app.services.calendar import MockCalendarService
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import MockCalendarService
 from app.services.conversation import ConversationService
 from app.services.escalation import TEMPLATES_PATH, EscalationService
+from app.services.scheduling.availability import AvailabilityService
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES_PATH = ROOT / "evals" / "v1-cases.yaml"

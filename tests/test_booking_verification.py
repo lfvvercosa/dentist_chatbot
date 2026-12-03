@@ -8,8 +8,8 @@ from pydantic import ValidationError
 from app.schemas.appointment import AppointmentSlot, BookingProposal
 from app.schemas.booking import BookingOperation
 from app.schemas.calendar import CalendarEvent, TimeInterval
-from app.services.booking_verification import verify_booking_operation
-from app.services.calendar import CalendarError, CalendarWriteUnknown, MockCalendarService
+from app.services.booking.verification import verify_booking_operation
+from app.services.calendars.calendar import CalendarError, CalendarWriteUnknown, MockCalendarService
 
 
 @pytest.fixture

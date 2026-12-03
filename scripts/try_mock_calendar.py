@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from app.core.clinic_config import load_clinic_config
 from app.schemas.calendar import TimeInterval
-from app.services.calendar import CalendarError, CalendarService, MockCalendarService
+from app.services.calendars.calendar import CalendarError, CalendarService, MockCalendarService
 
 
 def main() -> None:

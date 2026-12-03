@@ -14,7 +14,7 @@ from app.schemas.appointment import (
     TimePreferenceUpdate,
 )
 from app.services.conversation import ConversationService
-from app.services.preferences import PreferenceStatus, missing_preference_reply
+from app.services.scheduling.preferences import PreferenceStatus, missing_preference_reply
 
 
 @pytest.mark.parametrize(

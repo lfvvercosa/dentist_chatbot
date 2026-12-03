@@ -22,10 +22,10 @@ from app.schemas.appointment import (
 )
 from app.schemas.booking import CancellationUpdate
 from app.schemas.calendar import TimeInterval
-from app.services.availability import AvailabilityService
-from app.services.calendar import CalendarError, MockCalendarService
+from app.services.calendars.calendar import CalendarError, MockCalendarService
 from app.services.conversation import ConversationService
 from app.services.escalation import EscalationService
+from app.services.scheduling.availability import AvailabilityService
 
 
 class FakeLLM(LLMClient):

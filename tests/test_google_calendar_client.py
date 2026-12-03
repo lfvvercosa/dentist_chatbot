@@ -16,9 +16,13 @@ from app.schemas.appointment import (
 )
 from app.schemas.calendar import TimeInterval
 from app.schemas.conversation import ConversationState
-from app.services.booking import BookingService
-from app.services.calendar import CalendarError, CalendarWriteRejected, CalendarWriteUnknown
-from app.services.google_calendar_client import GoogleCalendarService
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import (
+    CalendarError,
+    CalendarWriteRejected,
+    CalendarWriteUnknown,
+)
+from app.services.calendars.google_client import GoogleCalendarService
 
 ANA = "ana-test@group.calendar.google.com"
 BRUNO = "bruno-test@group.calendar.google.com"

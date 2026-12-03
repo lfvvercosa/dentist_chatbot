@@ -85,13 +85,17 @@ interval. This provides neither FIFO ordering, generic message deduplication, no
 against independent writers. Restart or `--reload` loses state, locks, operations, and mock
 events. Offers are unreserved snapshots; there is no offer-age TTL.
 
-V2 remains ordinary Python. V3 first migrates the working flow to LangGraph, then introduces
-PostgreSQL and multi-agent orchestration. WhatsApp and deployment infrastructure remain V4.
-The public API stays `conversation_id` and `reply`. Logs contain stage/availability/booking
-metadata without patient text.
+## V3 development on `main`
 
-Development continues on `main`. Use `git switch --detach v2.0` for the completed V2 release
-in a checkout containing that tag; return with `git switch main`.
+The first [V3 slice](docs/v3-scope.md) uses LangGraph to plan and complete each chat turn.
+The graph checkpoints the last accepted reply language for each conversation.
+Optional [PostgreSQL persistence](docs/v3-scope.md#postgresql-restart-recovery) lets a conversation
+resume after an API restart and stores booking operations in an `appointments` table.
+The `/chat` contract stays the same, and `/openapi.json` reports `3.0.0.dev0` for this development
+build. Run `uv sync` to install the updated dependencies.
+
+Use `git switch --detach v2.0` for the released V2 Python workflow in a checkout containing that
+tag. Return to V3 development with `git switch main`.
 
 ## Offline complete mock chat demo
 
@@ -453,14 +457,13 @@ can authorize that exact demo event. Success requires read-back verification. As
 another separate appointment to start a fresh draft afterward. Restart the no-reload debug API
 to load the new structured schema.
 
-"New conversation" in the sidebar starts a fresh chat (a new `conversation_id`). The page only
-displays messages and calls `POST /chat`; the history lives on the server, in memory, so it is
-lost when the API restarts (with `--reload`, on every saved `.py` file). If the API runs
-elsewhere, set `CHAT_API_URL` (default `http://localhost:8000`).
+"New conversation" in the sidebar starts a fresh chat (a new `conversation_id`). The server keeps
+the history in memory by default. Set `CONVERSATION_DATABASE_URL` to keep it across API restarts.
+If the API runs elsewhere, set `CHAT_API_URL` (default `http://localhost:8000`).
 
 To chat while stepping through the backend, follow [the debugger walkthrough](docs/debugging.md).
-Set `CHAT_API_TIMEOUT_SECONDS=0` for an unlimited frontend wait at breakpoints; the normal default
-is 70 seconds. Keep the API running without `--reload` so its in-memory conversation survives
+Streamlit chat requests wait at breakpoints without a timeout.
+Keep the API running without `--reload` so its in-memory conversation survives
 between turns. The local VS Code compound starts the debug API and Streamlit together.
 If a request fails, the API terminal contains the underlying error; Streamlit shows the public
 503 response. See the walkthrough's troubleshooting notes. Claude receives an SDK-transformed

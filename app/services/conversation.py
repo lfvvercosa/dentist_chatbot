@@ -4,30 +4,56 @@ import logging
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import Lock
+from typing import Annotated, Literal, TypedDict
 from zoneinfo import ZoneInfo
+
+from langgraph.channels import UntrackedValue
+from langgraph.checkpoint.base import BaseCheckpointSaver
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
+from langgraph.types import Command
+from langsmith import tracing_context
 
 from app.core.clinic_config import ClinicConfig
 from app.llm.client import ChatMessage, LLMClient, LLMError, LLMResult, ResponseLanguage
+from app.persistence.conversations import PostgresConversationStore
 from app.prompts.system_prompt import CalendarMode, build_turn_prompt
 from app.schemas.conversation import ConversationState
-from app.services.availability import AvailabilityService
-from app.services.booking import BookingService
-from app.services.booking_turn import BookingTurnService
+from app.services.booking.service import BookingService
+from app.services.booking.turn import BookingTurnService
 from app.services.escalation import EscalationService
-from app.services.scheduling import SchedulingWorkflow, TurnOutcome
+from app.services.scheduling.availability import AvailabilityService
+from app.services.scheduling.workflow import SchedulingWorkflow, TurnOutcome
 
 logger = logging.getLogger(__name__)
 
 
-class ConversationService:
-    """Owns in-memory state/history and serializes complete turns per conversation.
+class _TurnState(TypedDict, total=False):
+    language: ResponseLanguage
+    result: Annotated[LLMResult, UntrackedValue]
+    outcome: Annotated[TurnOutcome, UntrackedValue]
+    reply: Annotated[str, UntrackedValue]
 
-    Locks are retained for the same lifetime as state. Different conversation IDs may run
-    independently. This coordinates only callers sharing this service instance; durable
-    storage and multi-process coordination remain outside V2's local runtime.
+
+@dataclass(frozen=True)
+class _TurnContext:
+    conversation_id: str
+    request_id: str
+    state: ConversationState
+    user_message: ChatMessage
+    start: float
+    save_state: Callable[[], None] | None
+
+
+class ConversationService:
+    """Loads or retains conversation state and serializes complete turns per conversation.
+
+    In-memory locks and state belong to this service instance. The PostgreSQL store locks
+    and writes the state in the database instead.
     """
 
     def __init__(
@@ -41,6 +67,8 @@ class ConversationService:
         clock: Callable[[], datetime] | None = None,
         booking: BookingService | None = None,
         calendar_mode: CalendarMode = "mock",
+        store: PostgresConversationStore | None = None,
+        checkpointer: BaseCheckpointSaver | None = None,
     ):
         self._llm = llm
         self._system_prompt = system_prompt
@@ -53,6 +81,7 @@ class ConversationService:
         )
         self._timezone = ZoneInfo(clinic.timezone)
         self._clock = clock or _utc_now
+        self._store = store
         self._states: dict[str, ConversationState] = {}
         self._turn_locks = {}
         self._lock_registry_guard = Lock()
@@ -62,23 +91,58 @@ class ConversationService:
             if booking is not None
             else None
         )
-        self._languages: dict[str, ResponseLanguage] = {}
+        graph = StateGraph(_TurnState, context_schema=_TurnContext)
+        graph.add_node("plan_turn", self._plan_turn)
+        graph.add_node("complete_turn", self._complete_turn)
+        graph.add_edge(START, "plan_turn")
+        graph.add_edge("complete_turn", END)
+        self._graph = graph.compile(
+            checkpointer=checkpointer if checkpointer is not None else InMemorySaver()
+        )
 
     def handle_message(self, conversation_id: str, message: str) -> str:
+        if self._store is not None:
+            with self._store.turn(conversation_id) as (state, save_state):
+                return self._process_turn(conversation_id, message, state, save_state)
         # Hold the registry guard only while obtaining a shared lock, never during a turn.
         with self._lock_registry_guard:
             guard = self._turn_locks.setdefault(conversation_id, Lock())
         with guard:
-            return self._process_turn(conversation_id, message)
+            state = self._states.setdefault(conversation_id, ConversationState())
+            return self._process_turn(conversation_id, message, state)
 
-    def _process_turn(self, conversation_id: str, message: str) -> str:
-        """Capture time/state only after acquiring this conversation's turn lock."""
-        request_id = uuid.uuid4().hex
-        state = self._states.setdefault(conversation_id, ConversationState())
-        if self._booking is not None:
+    def _process_turn(
+        self,
+        conversation_id: str,
+        message: str,
+        state: ConversationState,
+        save_state: Callable[[], None] | None = None,
+    ) -> str:
+        if self._booking is not None and self._store is None:
             self._booking.sync_cancellations(state)
-        user_message = ChatMessage("user", message)
-        start = time.perf_counter()
+        turn = _TurnContext(
+            conversation_id,
+            uuid.uuid4().hex,
+            state,
+            ChatMessage("user", message),
+            time.perf_counter(),
+            save_state,
+        )
+        # Chat data stays local even when LangSmith tracing is enabled in the environment.
+        with tracing_context(enabled=False):
+            output = self._graph.invoke(
+                {},
+                {"configurable": {"thread_id": conversation_id}},
+                context=turn,
+                durability="exit",
+            )
+        return output["reply"]
+
+    def _plan_turn(
+        self, graph_state: _TurnState, runtime: Runtime[_TurnContext]
+    ) -> Command[Literal["complete_turn", "__end__"]]:
+        turn = runtime.context
+        state = turn.state
         try:
             now = self._current_time()
             prompt = build_turn_prompt(
@@ -88,24 +152,29 @@ class ConversationService:
                 booking_enabled=self._booking_turn is not None,
                 calendar_mode=self._calendar_mode,
             )
-            result = self._llm.generate(prompt, [*state.messages, user_message])
+            result = self._llm.generate(prompt, [*state.messages, turn.user_message])
             outcome = self._workflow.process(state, result, now)
         except LLMError as exc:
             logger.warning(
                 "chat request_id=%s conversation_id=%s outcome=error latency_ms=%d error=%r",
-                request_id,
-                conversation_id,
-                _elapsed_ms(start),
+                turn.request_id,
+                turn.conversation_id,
+                _elapsed_ms(turn.start),
                 str(exc),
             )
             if self._booking_turn is not None:
                 fallback = self._booking_turn.interpretation_failure_reply(
-                    state, self._languages.get(conversation_id, "pt")
+                    state, graph_state.get("language", "pt")
                 )
                 if fallback is not None:
-                    return fallback
+                    return Command(update={"reply": fallback}, goto=END)
             raise
+        return Command(update={"result": result, "outcome": outcome}, goto="complete_turn")
 
+    def _complete_turn(self, graph_state: _TurnState, runtime: Runtime[_TurnContext]) -> _TurnState:
+        turn = runtime.context
+        state = turn.state
+        result, outcome = graph_state["result"], graph_state["outcome"]
         if outcome.start_new_booking:
             operation = state.booking_operation
             # Workflow already validated a reference to this exact verified operation.
@@ -118,14 +187,17 @@ class ConversationService:
             state.booking_operation = None
         _apply_state(state, outcome.next_state)
         if self._booking_turn is not None:
-            outcome = self._booking_turn.complete(state, result, outcome)
+            outcome = self._booking_turn.complete(
+                state, result, outcome, save_before_write=turn.save_state
+            )
             _apply_state(state, outcome.next_state)
         outcome = replace(outcome, next_state=state)
-        _log_success(request_id, conversation_id, result, outcome, start)
         # Save only the actual successful reply; workflows never edit message history.
-        state.messages.extend([user_message, ChatMessage("assistant", outcome.reply)])
-        self._languages[conversation_id] = result.language
-        return outcome.reply
+        state.messages.extend([turn.user_message, ChatMessage("assistant", outcome.reply)])
+        if turn.save_state is not None:
+            turn.save_state()
+        _log_success(turn.request_id, turn.conversation_id, result, outcome, turn.start)
+        return {"reply": outcome.reply, "language": result.language}
 
     def _current_time(self) -> datetime:
         now = self._clock()

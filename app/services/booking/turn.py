@@ -7,18 +7,19 @@ from datetime import datetime
 
 from app.core.clinic_config import ClinicConfig
 from app.llm.client import LLMResult, ResponseLanguage
+from app.persistence.conversations import ConversationStorageError
 from app.schemas.conversation import ConversationState
-from app.services.booking import BookingExecutionResult, BookingService
-from app.services.booking_replies import (
+from app.services.booking.service import BookingExecutionResult, BookingService
+from app.services.calendars.calendar import CalendarError
+from app.services.scheduling.booking_replies import (
     cancellation_rejected_reply,
     failed_booking_reply,
     operation_reply,
     recovered_bookings_reply,
     stale_slot_reply,
 )
-from app.services.calendar import CalendarError
-from app.services.confirmation import clear_booking
-from app.services.scheduling import SchedulingWorkflow, TurnOutcome
+from app.services.scheduling.confirmation import clear_booking
+from app.services.scheduling.workflow import SchedulingWorkflow, TurnOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -37,16 +38,27 @@ class BookingTurnService:
         self._clock = clock
 
     def complete(
-        self, state: ConversationState, result: LLMResult, outcome: TurnOutcome
+        self,
+        state: ConversationState,
+        result: LLMResult,
+        outcome: TurnOutcome,
+        *,
+        save_before_write: Callable[[], None] | None = None,
     ) -> TurnOutcome:
         if outcome.booking_action == "none":
             return outcome
         if outcome.booking_action in ("cancel", "reconcile_cancellation"):
-            return self._complete_cancellation(state, result.language, outcome)
+            return self._complete_cancellation(
+                state, result.language, outcome, save_before_write=save_before_write
+            )
         if outcome.booking_action == "lookup":
-            return self._recover_bookings(state, result.language, outcome)
+            return self._recover_bookings(
+                state, result.language, outcome, save_before_write=save_before_write
+            )
         try:
-            execution = self._booking.execute(state)
+            execution = self._booking.execute(state, save_before_write=save_before_write)
+        except ConversationStorageError:
+            raise
         except Exception:
             # Preserve side effects even when an adapter violates its error contract. Never
             # log raw exceptions: provider payloads may contain sensitive appointment data.
@@ -99,10 +111,17 @@ class BookingTurnService:
         )
 
     def _recover_bookings(
-        self, state: ConversationState, language: ResponseLanguage, outcome: TurnOutcome
+        self,
+        state: ConversationState,
+        language: ResponseLanguage,
+        outcome: TurnOutcome,
+        *,
+        save_before_write: Callable[[], None] | None = None,
     ) -> TurnOutcome:
         try:
-            bookings = self._booking.recover_bookings(state)
+            bookings = self._booking.recover_bookings(
+                state, use_cached_cancellations=save_before_write is None
+            )
         except CalendarError:
             reply = (
                 "Não consegui consultar os agendamentos de demonstração. Tente novamente."
@@ -119,7 +138,9 @@ class BookingTurnService:
                 if booking is not None:
                     requested = self._workflow.cancellation_request(draft, booking, language)
                     if requested.booking_action == "reconcile_cancellation":
-                        return self._complete_cancellation(state, language, requested)
+                        return self._complete_cancellation(
+                            state, language, requested, save_before_write=save_before_write
+                        )
                     return requested
         reply = recovered_bookings_reply(
             bookings, self._clinic, language, missing_reference=reference
@@ -127,13 +148,21 @@ class BookingTurnService:
         return replace(outcome, next_state=draft, reply=reply)
 
     def _complete_cancellation(
-        self, state: ConversationState, language: ResponseLanguage, outcome: TurnOutcome
+        self,
+        state: ConversationState,
+        language: ResponseLanguage,
+        outcome: TurnOutcome,
+        *,
+        save_before_write: Callable[[], None] | None = None,
     ) -> TurnOutcome:
         operation_id = outcome.cancellation_operation_id
         if operation_id is None:
             raise ValueError("Cancellation requires a saved booking operation ID.")
         status = self._booking.cancel(
-            state, operation_id=operation_id, approval_id=outcome.cancellation_approval
+            state,
+            operation_id=operation_id,
+            approval_id=outcome.cancellation_approval,
+            save_before_write=save_before_write,
         )
         draft = state.model_copy(update={"cancellation_proposal": None})
         booking = state.verified_booking(operation_id)

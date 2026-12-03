@@ -19,15 +19,15 @@ from app.schemas.appointment import (
 )
 from app.schemas.booking import BookingOperation
 from app.schemas.conversation import ConversationState
-from app.services.booking import BookingService
-from app.services.calendar import (
+from app.services.booking.service import BookingService
+from app.services.calendars.calendar import (
     CalendarError,
     CalendarWriteRejected,
     CalendarWriteUnknown,
     MockCalendarService,
 )
-from app.services.confirmation import clear_booking
 from app.services.conversation import _apply_state
+from app.services.scheduling.confirmation import clear_booking
 
 
 @pytest.fixture

@@ -10,8 +10,12 @@ from app.core.clinic_config import load_clinic_config
 from app.schemas.appointment import AppointmentSlot, BookingProposal
 from app.schemas.booking import BookingOperation
 from app.schemas.calendar import TimeInterval
-from app.services.booking_verification import verify_booking_operation
-from app.services.calendar import CalendarWriteRejected, CalendarWriteUnknown, MockCalendarService
+from app.services.booking.verification import verify_booking_operation
+from app.services.calendars.calendar import (
+    CalendarWriteRejected,
+    CalendarWriteUnknown,
+    MockCalendarService,
+)
 
 
 def main() -> None:

@@ -1,7 +1,7 @@
 [project]
 name = "dentist-chatbot"
-version = "2.0.0"
-description = "Dental clinic AI assistant, built incrementally (V2: guarded scheduling)"
+version = "3.0.0.dev0"
+description = "Dental clinic AI assistant, built incrementally"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 # Runtime dependencies are added in the step that first needs them.
@@ -9,6 +9,10 @@ dependencies = [
     "anthropic>=2.7.0",
     "fastapi>=0.162.2",
     "httpx2>=2.16.0",
+    "langgraph>=1.2.25",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "langsmith>=0.16.4",
+    "psycopg[binary,pool]>=3.3.9",
     "pydantic>=2.14.3",
     "pydantic-settings>=2.16.2",
     "pyyaml>=6.0.3",

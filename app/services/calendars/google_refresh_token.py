@@ -6,7 +6,7 @@ import stat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from app.services.calendar import CalendarError
+from app.services.calendars.calendar import CalendarError
 
 _STORE_ERROR = "The saved Google connection needs a private directory and an owner-only file."
 

@@ -13,10 +13,10 @@ from app.core.clinic_config import load_clinic_config
 from app.core.scheduling_config import load_scheduling_config
 from app.llm.client import LLMClient, LLMResult
 from app.schemas.appointment import ServicePreferenceUpdate
-from app.services.availability import AvailabilityService
-from app.services.calendar import MockCalendarService
+from app.services.calendars.calendar import MockCalendarService
 from app.services.conversation import ConversationService
 from app.services.escalation import EscalationService
+from app.services.scheduling.availability import AvailabilityService
 
 
 class DemoLLM(LLMClient):

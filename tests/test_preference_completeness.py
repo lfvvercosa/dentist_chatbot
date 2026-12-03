@@ -15,7 +15,7 @@ from app.schemas.appointment import (
     TimePreferenceUpdate,
 )
 from app.services.conversation import ConversationService
-from app.services.preferences import assess_preferences
+from app.services.scheduling.preferences import assess_preferences
 
 
 @pytest.fixture

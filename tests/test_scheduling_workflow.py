@@ -17,7 +17,7 @@ from app.schemas.appointment import (
 )
 from app.schemas.calendar import TimeInterval
 from app.schemas.conversation import ConversationState
-from app.services.scheduling import SchedulingWorkflow
+from app.services.scheduling.workflow import SchedulingWorkflow
 
 NOW = datetime(2026, 11, 18, 9, tzinfo=ZoneInfo("America/Sao_Paulo"))
 

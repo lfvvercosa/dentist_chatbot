@@ -2,7 +2,7 @@
 
 import json
 import secrets
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Generator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -21,14 +21,14 @@ from app.core.clinic_config import ClinicConfig, Weekday
 from app.core.scheduling_config import SchedulingConfig
 from app.schemas.appointment import DatePreference, DentistPreference, TimePreference
 from app.schemas.calendar import TimeInterval
-from app.services.availability import AvailabilityService
-from app.services.calendar import CalendarError, MockCalendarService
-from app.services.google_calendar_client import (
+from app.services.calendars.calendar import CalendarError, MockCalendarService
+from app.services.calendars.google_client import (
     CALENDAR_API_URL,
     GoogleCalendarEntry,
     read_google_busy,
 )
-from app.services.google_refresh_token import GoogleRefreshTokenStore
+from app.services.calendars.google_refresh_token import GoogleRefreshTokenStore
+from app.services.scheduling.availability import AvailabilityService
 
 _SCOPE_PREFIX = "https://www.googleapis.com/auth/"
 _READ_SCOPES = (
@@ -260,7 +260,7 @@ class GoogleCalendarSetup:
             self._saved_authorization = None
 
     @contextmanager
-    def booking_chat(self, session_id: str) -> Iterator[None]:
+    def booking_chat(self, session_id: str) -> Generator[None, None, None]:
         """Bind the Google credentials for this synchronous chat turn."""
         with self._lock:
             if not self.booking_enabled or self._connected(session_id) is None:

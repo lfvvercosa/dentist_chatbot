@@ -9,22 +9,21 @@ and Streamlit on `127.0.0.1:8501`, pointed at that API. Wait for API startup to 
 then open http://127.0.0.1:8501. This profile calls live Claude with the configured model and
 credentials. It sets the model's network timeout to 300 seconds and disables retries.
 
-The Streamlit profile sets `CHAT_API_TIMEOUT_SECONDS=0`, which passes `timeout=None` to its
-HTTP client. That disables the frontend request timeout so you can spend time at breakpoints.
-The ordinary frontend default remains 70 seconds; a positive value sets another timeout.
-The model's network timeout is separate from waiting at application breakpoints.
+Streamlit sends chat requests with `timeout=None` so they can wait at breakpoints.
+The model call has its own network timeout.
 
 The VS Code profiles are local ignored files. To use an existing API debug session on port
 8001 and start just its frontend in a terminal:
 
 ```bash
-CHAT_API_URL=http://127.0.0.1:8001 CHAT_API_TIMEOUT_SECONDS=0 \
+CHAT_API_URL=http://127.0.0.1:8001 \
   uv run streamlit run frontend/streamlit_app.py --server.port 8501
 ```
 
 Keep the API process running between messages and use the same Streamlit tab/conversation id.
-State and backend history are in memory: stopping/restarting the API discards them. The normal
-`uvicorn --reload` command restarts the API when code changes; leave reload off for this session.
+By default, state and backend history are in memory and an API restart discards them.
+The [PostgreSQL setup](v3-scope.md#postgresql-restart-recovery) preserves them across restarts.
+The normal `uvicorn --reload` command restarts the API when code changes; leave reload off for this session.
 The compound's Stop button stops both processes. Pausing and continuing preserves their memory.
 
 ## First message

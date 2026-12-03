@@ -3,7 +3,7 @@
 from app.core.clinic_config import ClinicConfig
 from app.llm.client import ResponseLanguage
 from app.schemas.booking import BookingOperation
-from app.services.slot_offers import _slot_details
+from app.services.scheduling.slot_offers import _slot_details
 
 
 def operation_reply(

@@ -7,7 +7,7 @@ from app.core.clinic_config import ClinicConfig
 from app.llm.client import LLMError, LLMResult
 from app.schemas.appointment import TIME_PERIODS, DentistPreference, TimePreference
 from app.schemas.conversation import ConversationState
-from app.services.preferences import (
+from app.services.scheduling.preferences import (
     PreferenceStatus,
     assess_preferences,
     dentist_conflict_reply,
