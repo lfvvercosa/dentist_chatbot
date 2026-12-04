@@ -8,6 +8,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import Lock
 from typing import Annotated, Literal, TypedDict
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from langgraph.channels import UntrackedValue
@@ -47,6 +48,7 @@ class _TurnContext:
     user_message: ChatMessage
     start: float
     save_state: Callable[[], None] | None
+    patient_id: UUID | None
 
 
 class ConversationService:
@@ -87,7 +89,13 @@ class ConversationService:
         self._lock_registry_guard = Lock()
         self._booking = booking
         self._booking_turn = (
-            BookingTurnService(booking, self._workflow, clinic, self._current_time)
+            BookingTurnService(
+                booking,
+                self._workflow,
+                clinic,
+                self._current_time,
+                visible_calendar_operations=store.visible_calendar_operations if store else None,
+            )
             if booking is not None
             else None
         )
@@ -100,10 +108,12 @@ class ConversationService:
             checkpointer=checkpointer if checkpointer is not None else InMemorySaver()
         )
 
-    def handle_message(self, conversation_id: str, message: str) -> str:
+    def handle_message(
+        self, conversation_id: str, message: str, *, patient_id: UUID | None = None
+    ) -> str:
         if self._store is not None:
-            with self._store.turn(conversation_id) as (state, save_state):
-                return self._process_turn(conversation_id, message, state, save_state)
+            with self._store.turn(conversation_id, patient_id=patient_id) as (state, save_state):
+                return self._process_turn(conversation_id, message, state, save_state, patient_id)
         # Hold the registry guard only while obtaining a shared lock, never during a turn.
         with self._lock_registry_guard:
             guard = self._turn_locks.setdefault(conversation_id, Lock())
@@ -117,6 +127,7 @@ class ConversationService:
         message: str,
         state: ConversationState,
         save_state: Callable[[], None] | None = None,
+        patient_id: UUID | None = None,
     ) -> str:
         if self._booking is not None and self._store is None:
             self._booking.sync_cancellations(state)
@@ -127,6 +138,7 @@ class ConversationService:
             ChatMessage("user", message),
             time.perf_counter(),
             save_state,
+            patient_id,
         )
         # Chat data stays local even when LangSmith tracing is enabled in the environment.
         with tracing_context(enabled=False):
@@ -188,7 +200,11 @@ class ConversationService:
         _apply_state(state, outcome.next_state)
         if self._booking_turn is not None:
             outcome = self._booking_turn.complete(
-                state, result, outcome, save_before_write=turn.save_state
+                state,
+                result,
+                outcome,
+                save_before_write=turn.save_state,
+                patient_id=turn.patient_id,
             )
             _apply_state(state, outcome.next_state)
         outcome = replace(outcome, next_state=state)

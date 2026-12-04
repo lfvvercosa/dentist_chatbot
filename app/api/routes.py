@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.api.google_calendar import require_local_google_calendar
+from app.api.patients import PatientToken, resolve_demo_patient
 from app.llm.client import LLMError
 from app.persistence.conversations import ConversationStorageError
 from app.schemas.chat import ChatRequest, ChatResponse
@@ -34,18 +35,29 @@ def chat(
     request: ChatRequest,
     http_request: Request,
     service: Annotated[ConversationService, Depends(get_conversation_service)],
+    patient_token: PatientToken = None,
 ) -> ChatResponse:
     setup = getattr(http_request.app.state, "google_calendar_setup", None)
     try:
+        key = request.conversation_id
+        options = {}
+        if patient_token is not None:
+            patient_id = resolve_demo_patient(http_request, patient_token)
+            # The public conversation ID cannot contain a colon. A demo profile can keep
+            # its own thread when its separate Google Calendar authorization is restored.
+            scope = f"{patient_id.hex}:{request.conversation_id}"
+            key = f"patient:{sha256(scope.encode()).hexdigest()}"
+            options["patient_id"] = patient_id
         if setup is not None and setup.booking_enabled:
             require_local_google_calendar(http_request)
             session_id = http_request.headers.get("X-Calendar-Session", "")
             # Namespace live history without sending the session credential through chat logging.
-            key = sha256(f"{session_id}:{request.conversation_id}".encode()).hexdigest()
+            if patient_token is None:
+                key = sha256(f"{session_id}:{request.conversation_id}".encode()).hexdigest()
             with setup.booking_chat(session_id):
-                reply = service.handle_message(key, request.message)
+                reply = service.handle_message(key, request.message, **options)
         else:
-            reply = service.handle_message(request.conversation_id, request.message)
+            reply = service.handle_message(key, request.message, **options)
     except CalendarSetupError as exc:
         raise HTTPException(409, detail=str(exc)) from exc
     except CalendarError as exc:

@@ -36,16 +36,34 @@ class AppointmentStorageError(Exception):
     """The stored appointment cannot be safely loaded or updated."""
 
 
-def load_appointments(conn: Connection, ids: list[UUID]) -> dict[UUID, BookingOperation]:
+def load_appointments(
+    conn: Connection, ids: list[UUID], patient_id: UUID | None
+) -> dict[UUID, BookingOperation]:
     if not ids:
         return {}
     with conn.cursor(row_factory=dict_row) as cursor:
         rows = cursor.execute(
-            "SELECT * FROM appointments WHERE operation_id = ANY(%s)", (ids,)
+            """
+            SELECT * FROM appointments WHERE operation_id = ANY(%s)
+                AND patient_id IS NOT DISTINCT FROM %s
+            """,
+            (ids, patient_id),
         ).fetchall()
     if len(rows) != len(set(ids)):
         raise AppointmentStorageError("A conversation references a missing appointment")
     return {row["operation_id"]: _operation_from_row(row) for row in rows}
+
+
+def list_patient_appointments(conn: Connection, patient_id: UUID) -> list[BookingOperation]:
+    with conn.cursor(row_factory=dict_row) as cursor:
+        rows = cursor.execute(
+            """
+            SELECT * FROM appointments WHERE patient_id = %s AND status = 'verified'
+            ORDER BY starts_at, operation_id
+            """,
+            (patient_id,),
+        ).fetchall()
+    return [_operation_from_row(row) for row in rows]
 
 
 def save_appointment(
@@ -55,6 +73,7 @@ def save_appointment(
     previous: BookingOperation | None = None,
     *,
     migrating: bool = False,
+    patient_id: UUID | None = None,
 ) -> None:
     if previous is not None:
         _update_appointment(conn, previous, operation)
@@ -65,8 +84,8 @@ def save_appointment(
         """
         INSERT INTO appointments (
             operation_id, conversation_id, proposal_id, dentist_id, service_id,
-            starts_at, ends_at, calendar_event_id, status, cancellation_status
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            starts_at, ends_at, calendar_event_id, status, cancellation_status, patient_id
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (operation_id) DO NOTHING
         """,
         (
@@ -80,6 +99,7 @@ def save_appointment(
             operation.event_id,
             operation.status,
             operation.cancellation_status,
+            patient_id,
         ),
     )
     if inserted.rowcount == 1:
@@ -93,8 +113,8 @@ def save_appointment(
             "SELECT * FROM appointments WHERE operation_id = %s FOR UPDATE",
             (operation.operation_id,),
         ).fetchone()
-    if row is None:
-        raise AppointmentStorageError("Appointment disappeared during save")
+    if row is None or row["patient_id"] != patient_id:
+        raise AppointmentStorageError("Appointment is unavailable to this conversation")
     existing = _operation_from_row(row)
     if existing.proposal.slot != slot:
         raise AppointmentStorageError("Appointment slot conflicts with the stored operation")

@@ -7,12 +7,14 @@ import httpx2
 from fastapi import FastAPI
 
 from app.api.google_calendar import router as google_calendar_router
+from app.api.patients import router as patient_router
 from app.api.routes import router
 from app.core.clinic_config import load_clinic_config
 from app.core.scheduling_config import load_scheduling_config
 from app.core.settings import Settings
 from app.llm.claude import build_claude_client
 from app.persistence.conversations import open_postgres_persistence
+from app.persistence.patients import PostgresPatientStore
 from app.prompts.system_prompt import build_system_prompt
 from app.services.booking.service import BookingService
 from app.services.calendars.calendar import MockCalendarService
@@ -45,10 +47,11 @@ async def lifespan(app: FastAPI):
         )
     with ExitStack() as resources:
         store, checkpointer = None, None
+        app.state.demo_patients = None
         if database_url := settings.conversation_database_url:
-            store, checkpointer = resources.enter_context(
-                open_postgres_persistence(database_url.get_secret_value())
-            )
+            dsn = database_url.get_secret_value()
+            store, checkpointer = resources.enter_context(open_postgres_persistence(dsn))
+            app.state.demo_patients = PostgresPatientStore(dsn)
         setup = None
         calendar = MockCalendarService({dentist.id: [] for dentist in config.dentists})
         if client_id and client_secret:
@@ -90,3 +93,4 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Big Smile Clinic Assistant API", version="3.0.0.dev0", lifespan=lifespan)
 app.include_router(router)
 app.include_router(google_calendar_router)
+app.include_router(patient_router)

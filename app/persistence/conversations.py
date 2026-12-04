@@ -17,6 +17,7 @@ from app.persistence.appointments import (
     load_appointments,
     save_appointment,
 )
+from app.persistence.patients import CREATE_PATIENTS
 from app.schemas.booking import BookingOperation
 from app.schemas.conversation import ConversationStage, ConversationState
 
@@ -38,7 +39,7 @@ class PostgresConversationStore:
 
     @contextmanager
     def turn(
-        self, conversation_id: str
+        self, conversation_id: str, *, patient_id: UUID | None = None
     ) -> Generator[tuple[ConversationState, Callable[[], None]], None, None]:
         try:
             with psycopg.connect(self._dsn, autocommit=True) as conn:
@@ -49,11 +50,15 @@ class PostgresConversationStore:
                     (f"dentist-chatbot:conversation:{conversation_id}",),
                 )
                 row = conn.execute(
-                    "SELECT state FROM dentist_conversations WHERE conversation_id = %s",
+                    """
+                    SELECT state, patient_id FROM dentist_conversations WHERE conversation_id = %s
+                    """,
                     (conversation_id,),
                 ).fetchone()
+                if row is not None and row[1] != patient_id:
+                    raise ConversationStorageError("Conversation belongs to another patient")
                 try:
-                    state = _restore_state(conn, row[0]) if row else ConversationState()
+                    state = _restore_state(conn, row[0], patient_id) if row else ConversationState()
                 except (ValidationError, AppointmentStorageError, ValueError, TypeError):
                     raise ConversationStorageError(
                         "Could not read saved conversation state"
@@ -68,18 +73,25 @@ class PostgresConversationStore:
                         with conn.transaction():
                             conn.execute(
                                 """
-                                INSERT INTO dentist_conversations (conversation_id, state)
-                                VALUES (%s, %s)
+                                INSERT INTO dentist_conversations
+                                    (conversation_id, state, patient_id)
+                                VALUES (%s, %s, %s)
                                 ON CONFLICT (conversation_id) DO UPDATE SET state = EXCLUDED.state
                                 """,
-                                (conversation_id, Jsonb(_snapshot(state))),
+                                (conversation_id, Jsonb(_snapshot(state)), patient_id),
                             )
                             # Take shared appointment row locks in a consistent order.
                             for operation_id in sorted(operations):
                                 operation = operations[operation_id]
                                 previous = saved_operations.get(operation_id)
                                 if operation != previous:
-                                    save_appointment(conn, conversation_id, operation, previous)
+                                    save_appointment(
+                                        conn,
+                                        conversation_id,
+                                        operation,
+                                        previous,
+                                        patient_id=patient_id,
+                                    )
                     except (psycopg.Error, ValidationError, AppointmentStorageError):
                         raise ConversationStorageError(
                             "Could not save conversation state"
@@ -89,6 +101,25 @@ class PostgresConversationStore:
                 yield state, save
         except psycopg.Error:
             raise ConversationStorageError("Could not access conversation storage") from None
+
+    def visible_calendar_operations(self, patient_id: UUID | None, ids: list[UUID]) -> set[UUID]:
+        if not ids:
+            return set()
+        try:
+            with psycopg.connect(self._dsn) as conn:
+                owners = dict(
+                    conn.execute(
+                        """
+                        SELECT operation_id, patient_id FROM appointments
+                        WHERE operation_id = ANY(%s)
+                        """,
+                        (ids,),
+                    )
+                )
+        except psycopg.Error:
+            raise ConversationStorageError("Could not check appointment ownership") from None
+        # Unregistered calendar events belong to the original guest demo flow.
+        return {operation for operation in ids if owners.get(operation) == patient_id}
 
 
 def _booking_operations(state: ConversationState) -> dict[UUID, BookingOperation]:
@@ -108,14 +139,16 @@ def _snapshot(state: ConversationState) -> dict:
     return snapshot
 
 
-def _restore_state(conn: psycopg.Connection, snapshot: dict) -> ConversationState:
+def _restore_state(
+    conn: psycopg.Connection, snapshot: dict, patient_id: UUID | None
+) -> ConversationState:
     if _BOOKING_FIELDS.intersection(snapshot):
         raise AppointmentStorageError("Conversation still has embedded booking records")
     current_id = snapshot.pop("booking_operation_id", None)
     completed_ids = [UUID(item) for item in snapshot.pop("completed_booking_ids", [])]
     current = UUID(current_id) if current_id is not None else None
     ids = completed_ids if current is None else [current, *completed_ids]
-    operations = load_appointments(conn, ids)
+    operations = load_appointments(conn, ids, patient_id)
     state = ConversationState.model_validate(
         {
             **snapshot,
@@ -165,6 +198,7 @@ def open_postgres_persistence(
             ("dentist-chatbot:schema",),
         )
         with conn.transaction():
+            conn.execute(CREATE_PATIENTS)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS dentist_conversations (
@@ -174,6 +208,24 @@ def open_postgres_persistence(
                 """
             )
             conn.execute(CREATE_APPOINTMENTS)
+            conn.execute(
+                """
+                ALTER TABLE dentist_conversations ADD COLUMN IF NOT EXISTS patient_id
+                    uuid REFERENCES patients (patient_id)
+                """
+            )
+            conn.execute(
+                """
+                ALTER TABLE appointments ADD COLUMN IF NOT EXISTS patient_id
+                    uuid REFERENCES patients (patient_id)
+                """
+            )
+            conn.execute(
+                """
+                CREATE INDEX IF NOT EXISTS appointments_patient_start_idx
+                    ON appointments (patient_id, starts_at) WHERE status = 'verified'
+                """
+            )
             _migrate_embedded_bookings(conn)
         PostgresSaver(conn).setup()
     # PostgresSaver serializes its own queries. A pool can replace a broken connection.

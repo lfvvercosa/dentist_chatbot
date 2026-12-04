@@ -67,10 +67,17 @@ class BookingService:
         }
 
     def recover_bookings(
-        self, state: ConversationState, *, use_cached_cancellations: bool = True
+        self,
+        state: ConversationState,
+        *,
+        use_cached_cancellations: bool = True,
+        visible_operations: Callable[[list[UUID]], set[UUID]] | None = None,
     ) -> list[BookingOperation]:
         """Read live demo events into history without replacing the current chat operation."""
         events = self._calendar.list_demo_events()
+        if visible_operations is not None:
+            visible = visible_operations([event.operation_id for event in events])
+            events = [event for event in events if event.operation_id in visible]
         archived = {booking.operation_id: booking for booking in state.completed_bookings}
         current = state.booking_operation
         current_id = current.operation_id if current is not None else None

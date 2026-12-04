@@ -4,6 +4,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
+from uuid import UUID
 
 from app.core.clinic_config import ClinicConfig
 from app.llm.client import LLMResult, ResponseLanguage
@@ -31,11 +32,14 @@ class BookingTurnService:
         workflow: SchedulingWorkflow,
         clinic: ClinicConfig,
         clock: Callable[[], datetime],
+        *,
+        visible_calendar_operations: Callable[[UUID | None, list[UUID]], set[UUID]] | None = None,
     ):
         self._booking = booking
         self._workflow = workflow
         self._clinic = clinic
         self._clock = clock
+        self._visible_calendar_operations = visible_calendar_operations
 
     def complete(
         self,
@@ -44,6 +48,7 @@ class BookingTurnService:
         outcome: TurnOutcome,
         *,
         save_before_write: Callable[[], None] | None = None,
+        patient_id: UUID | None = None,
     ) -> TurnOutcome:
         if outcome.booking_action == "none":
             return outcome
@@ -53,7 +58,11 @@ class BookingTurnService:
             )
         if outcome.booking_action == "lookup":
             return self._recover_bookings(
-                state, result.language, outcome, save_before_write=save_before_write
+                state,
+                result.language,
+                outcome,
+                save_before_write=save_before_write,
+                patient_id=patient_id,
             )
         try:
             execution = self._booking.execute(state, save_before_write=save_before_write)
@@ -117,10 +126,14 @@ class BookingTurnService:
         outcome: TurnOutcome,
         *,
         save_before_write: Callable[[], None] | None = None,
+        patient_id: UUID | None = None,
     ) -> TurnOutcome:
         try:
+            visible = self._visible_calendar_operations
             bookings = self._booking.recover_bookings(
-                state, use_cached_cancellations=save_before_write is None
+                state,
+                use_cached_cancellations=save_before_write is None,
+                visible_operations=(lambda ids: visible(patient_id, ids)) if visible else None,
             )
         except CalendarError:
             reply = (

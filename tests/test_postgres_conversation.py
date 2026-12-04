@@ -1,5 +1,6 @@
 """Exercise the HTTP entry point against real PostgreSQL in an isolated schema."""
 
+import logging
 import os
 from contextlib import contextmanager
 from functools import partial
@@ -90,10 +91,15 @@ def test_chat_resumes_draft_history_and_checkpoint_after_api_restart(postgres_ur
         assert len(state.messages) == 4
 
 
+@pytest.mark.parametrize("with_patient", [False, True])
 def test_interrupted_calendar_write_reuses_saved_operation(
-    postgres_url, fake_llm, monkeypatch, fixed_clock, clinic_config
+    postgres_url, fake_llm, monkeypatch, fixed_clock, clinic_config, with_patient, caplog
 ):
     conversation_id = "restart-after-write"
+    conversation_key = conversation_id
+    patient_id = None
+    patient_headers = {}
+    other_patient_headers = {}
     # Recreate the API and booking service while the calendar provider retains its event.
     calendar = MockCalendarService({dentist.id: [] for dentist in clinic_config.dentists})
     writes = []
@@ -103,13 +109,14 @@ def test_interrupted_calendar_write_reuses_saved_operation(
         with psycopg.connect(postgres_url) as conn:
             saved = conn.execute(
                 """
-                SELECT conversation_id, dentist_id, service_id, starts_at, ends_at,
+                SELECT conversation_id, patient_id, dentist_id, service_id, starts_at, ends_at,
                     calendar_event_id, status FROM appointments WHERE operation_id = %s
                 """,
                 (operation_id,),
             ).fetchone()
             assert saved == (
-                conversation_id,
+                conversation_key,
+                patient_id,
                 slot.dentist_id,
                 slot.service_id,
                 slot.interval.start,
@@ -131,11 +138,11 @@ def test_interrupted_calendar_write_reuses_saved_operation(
     original_turn = PostgresConversationStore.turn
 
     @contextmanager
-    def turn_with_failed_save(self, conversation_id):
+    def turn_with_failed_save(self, conversation_id, **kwargs):
         def fail_save():
             raise ConversationStorageError("simulated storage failure")
 
-        with original_turn(self, conversation_id) as (state, _):
+        with original_turn(self, conversation_id, **kwargs) as (state, _):
             yield state, fail_save
 
     monkeypatch.setattr(calendar, "create_event", record_create)
@@ -155,13 +162,39 @@ def test_interrupted_calendar_write_reuses_saved_operation(
         action="set", preference=TimePreference(kind="morning", start_time=None, end_time=None)
     )
     store = PostgresConversationStore(postgres_url)
-    with TestClient(main.app, raise_server_exceptions=False) as client:
+    with TestClient(main.app, raise_server_exceptions=False, client=("127.0.0.1", 53000)) as client:
+        if with_patient:
+            with caplog.at_level(logging.INFO, logger="app.api.patients"):
+                profile = client.post("/demo-patients", json={"display_name": "Lia Demo"})
+            assert profile.status_code == 201
+            assert caplog.messages.count("demo_patient action=create outcome=ok") == 1
+            token = profile.json()["session_token"]
+            patient_id, display_name = main.app.state.demo_patients.find_session(token)
+            assert display_name == "Lia Demo"
+            assert profile.json()["patient_id"] == str(patient_id)
+            patient_headers = {"X-Patient-Session": token}
+            other_profile = client.post("/demo-patients", json={"display_name": "Lia Demo"})
+            other_patient_headers = {"X-Patient-Session": other_profile.json()["session_token"]}
+            other_patient_id = other_profile.json()["patient_id"]
+            assert other_patient_id != str(patient_id)
+            assert client.get("/demo-patients").json() == [
+                {"patient_id": profile_id, "display_name": "Lia Demo"}
+                for profile_id in sorted((str(patient_id), other_patient_id))
+            ]
+            client.headers.update(patient_headers)
+            assert client.get("/demo-patients/appointments").json() == []
         send(client, conversation_id, "Limpeza quinta de manhã com qualquer dentista")
+        if with_patient:
+            with psycopg.connect(postgres_url) as conn:
+                conversation_key = conn.execute(
+                    "SELECT conversation_id FROM dentist_conversations WHERE patient_id = %s",
+                    (patient_id,),
+                ).fetchone()[0]
         for field in ("service_update", "dentist_update", "date_update", "time_update"):
             setattr(fake_llm, field, None)
         fake_llm.slot_update = SlotSelectionUpdate(action="set", option_number=1)
         send(client, conversation_id, "A primeira opção")
-        with store.turn(conversation_id) as (state, _):
+        with store.turn(conversation_key, patient_id=patient_id) as (state, _):
             proposal_id = state.booking_proposal.proposal_id
         fake_llm.slot_update = None
         fake_llm.confirmation_update = ConfirmationUpdate(action="confirm", proposal_id=proposal_id)
@@ -176,15 +209,31 @@ def test_interrupted_calendar_write_reuses_saved_operation(
             response = client.post("/chat", json=confirmation)
             assert response.status_code == 500
 
-    with store.turn(conversation_id) as (state, _):
+    with store.turn(conversation_key, patient_id=patient_id) as (state, _):
         operation = state.booking_operation
         assert operation.status == "in_progress"
         assert writes == [operation.operation_id]
         assert len(state.messages) == 4
 
     fake_llm.confirmation_update = None
-    with TestClient(main.app) as client:
+    with TestClient(main.app, client=("127.0.0.1", 53000), headers=patient_headers) as client:
         assert operation.reference in send(client, conversation_id, "Minha consulta foi marcada?")
+        if with_patient:
+            profile = client.get("/demo-patients/me")
+            assert profile.json() == {"patient_id": str(patient_id), "display_name": "Lia Demo"}
+            assert profile.headers["Cache-Control"] == "no-store"
+            assert client.get("/demo-patients/me", headers=other_patient_headers).json() == {
+                "patient_id": other_patient_id,
+                "display_name": "Lia Demo",
+            }
+            assert (
+                client.get("/demo-patients/me", headers={"X-Patient-Session": "a" * 43}).status_code
+                == 401
+            )
+            appointments = client.get("/demo-patients/appointments").json()
+            assert [(row["reference"], row["status"]) for row in appointments] == [
+                (operation.reference, "verified")
+            ]
         with psycopg.connect(postgres_url) as conn:
             assert conn.execute(
                 "SELECT operation_id, status, calendar_event_id FROM appointments"
@@ -199,17 +248,43 @@ def test_interrupted_calendar_write_reuses_saved_operation(
             action="request", reference_id=operation.operation_id
         )
         send(client, conversation_id, "Quero cancelar minha consulta")
-        with store.turn(conversation_id) as (state, _):
+        with store.turn(conversation_key, patient_id=patient_id) as (state, _):
             fake_llm.cancellation_update = CancellationUpdate(
                 action="confirm", reference_id=state.cancellation_proposal.proposal_id
             )
         send(client, conversation_id, "Confirmo o cancelamento")
 
+        if with_patient:
+            assert client.get("/demo-patients/appointments").json()[0]["status"] == "cancelled"
+            assert (
+                client.get("/demo-patients/appointments", headers=other_patient_headers).json()
+                == []
+            )
+            assert (
+                client.get(
+                    "/demo-patients/appointments", headers={"X-Patient-Session": "a" * 43}
+                ).status_code
+                == 401
+            )
+            unknown_event = uuid4()
+            ids = [operation.operation_id, unknown_event]
+            assert store.visible_calendar_operations(patient_id, ids) == {operation.operation_id}
+            assert store.visible_calendar_operations(None, ids) == {unknown_event}
+            fake_llm.cancellation_update = None
+            response = client.post(
+                "/chat",
+                json={"conversation_id": conversation_id, "message": "Olá"},
+                headers=other_patient_headers,
+            )
+            assert response.status_code == 200
+            assert fake_llm.calls[-1][1] == [ChatMessage("user", "Olá")]
+            assert all("Lia Demo" not in prompt for prompt, _ in fake_llm.calls)
+
     with psycopg.connect(postgres_url) as conn:
         assert conn.execute(
             "SELECT operation_id, status, cancellation_status FROM appointments"
         ).fetchall() == [(operation.operation_id, "verified", "cancelled")]
-    with store.turn(conversation_id) as (state, _):
+    with store.turn(conversation_key, patient_id=patient_id) as (state, _):
         assert state.booking_operation.status == "verified"
         assert state.booking_operation.operation_id == operation.operation_id
         assert state.stage == "cancelled"
