@@ -91,6 +91,8 @@ The first [V3 slice](docs/v3-scope.md) uses LangGraph to plan and complete each 
 The graph checkpoints the last accepted reply language for each conversation.
 Optional [PostgreSQL persistence](docs/v3-scope.md#postgresql-restart-recovery) lets a conversation
 resume after an API restart and stores booking operations in an `appointments` table.
+The Streamlit sidebar can create a [local demo patient profile](docs/v3-scope.md#demo-patient-profiles)
+and display its verified appointments.
 The `/chat` contract stays the same, and `/openapi.json` reports `3.0.0.dev0` for this development
 build. Run `uv sync` to install the updated dependencies.
 

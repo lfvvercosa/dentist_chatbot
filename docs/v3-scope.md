@@ -56,6 +56,7 @@ and appointment tables and runs LangGraph's checkpoint migrations.
 | --- | --- |
 | `dentist_conversations` | One JSONB snapshot per conversation with accepted messages, the scheduling draft, `booking_operation_id`, and `completed_booking_ids`. |
 | `appointments` | One row per `operation_id` with the approved slot, dentist, service, provider event ID, and booking and cancellation statuses. |
+| `patients` | Local demo profiles with a fictional display name and a hashed session credential. |
 | LangGraph checkpoint tables | The graph's checkpoints store the last accepted reply language under the conversation thread key. |
 
 On startup, existing snapshots with embedded booking records are migrated to appointment rows and
@@ -91,3 +92,21 @@ To run the PostgreSQL integration tests, set `TEST_CONVERSATION_DATABASE_URL` to
 database where the user can create schemas, then run
 `uv run --locked pytest -q tests/test_postgres_conversation.py`. The tests create and remove
 their own schemas and use a fake Claude client.
+
+## Demo patient profiles
+
+With PostgreSQL enabled, open **Demo patient** in the Streamlit sidebar, enter a fictional name,
+and create a profile. Book through the chat as usual, then click **View appointments** to see that
+profile’s verified bookings and cancellation statuses.
+
+**New conversation** starts a fresh chat under the same profile. Select **Show recovery code** and
+save the code before leaving the profile. To return later or switch profiles, select **Continue as
+guest**, then **Existing profile**. The picker shows saved profiles with short IDs to distinguish
+duplicate names. Select a profile and enter its code, or enter the code by itself. Opening a
+profile starts a new chat and makes its appointment list available. A FastAPI restart preserves
+the profile, its appointments, and the validity of the code.
+
+The backend resolves profile credentials separately from the model and associates new conversations
+and appointments using their PostgreSQL `patient_id` fields. Older records stay associated with the
+guest demo flow. Google test calendar access still requires its own connection and applies profile
+ownership when listing calendar events.

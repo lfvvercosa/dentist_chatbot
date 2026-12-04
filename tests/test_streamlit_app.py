@@ -92,3 +92,78 @@ def test_chat_requests_wait_without_a_timeout(backend):
         "reply 2",
     ]
     assert not at.exception
+
+
+def test_demo_patient_stays_selected_across_new_conversations(monkeypatch, backend):
+    session_token = "s" * 43
+    profile = {"patient_id": "01234567-f966-46ad-b7d3-cbe11dcef4a0", "display_name": "Lia Demo"}
+    other_profile = {
+        "patient_id": "87654321-f966-46ad-b7d3-cbe11dcef4a0",
+        "display_name": "Lia Demo",
+    }
+    chat_headers = []
+    appointment_headers = []
+
+    def post(url, json, timeout, headers=None):
+        if url.endswith("/demo-patients"):
+            return httpx2.Response(
+                201,
+                json={**profile, "session_token": session_token},
+                request=httpx2.Request("POST", url),
+            )
+        chat_headers.append(headers)
+        return backend.post(url, json, timeout)
+
+    def get(url, timeout, headers=None):
+        if url.endswith("/demo-patients"):
+            return httpx2.Response(
+                200, json=[profile, other_profile], request=httpx2.Request("GET", url)
+            )
+        if url.endswith("/demo-patients/me"):
+            assert headers == {"X-Patient-Session": session_token}
+            return httpx2.Response(200, json=profile, request=httpx2.Request("GET", url))
+        assert url.endswith("/demo-patients/appointments")
+        appointment_headers.append(headers)
+        return httpx2.Response(
+            200,
+            json=[{"reference": "DEMO-EXAMPLE", "status": "verified"}],
+            request=httpx2.Request("GET", url),
+        )
+
+    monkeypatch.setattr(httpx2, "post", post)
+    monkeypatch.setattr(httpx2, "get", get)
+    at = AppTest.from_file(APP_PATH).run()
+    at.sidebar.text_input[0].set_value("Lia Demo")
+    next(button for button in at.sidebar.button if button.label == "Create profile").click().run()
+    send(at, "Hi")
+    first_id = at.session_state.conversation_id
+    at.sidebar.button[0].click().run()
+    send(at, "I want a cleaning")
+    next(
+        button for button in at.sidebar.button if button.label == "View appointments"
+    ).click().run()
+
+    assert at.session_state.conversation_id != first_id
+    assert chat_headers == [{"X-Patient-Session": session_token}] * 2
+    assert appointment_headers == [{"X-Patient-Session": session_token}]
+    assert at.dataframe[0].value.iloc[0]["reference"] == "DEMO-EXAMPLE"
+
+    at.sidebar.checkbox[0].check().run()
+    assert at.get("code")
+    next(
+        button for button in at.sidebar.button if button.label == "Continue as guest"
+    ).click().run()
+    at.session_state["demo_patient_tab"] = "Existing profile"
+    at.run()
+    assert at.sidebar.selectbox[0].options == ["Lia Demo · 01234567", "Lia Demo · 87654321"]
+    at.sidebar.selectbox[0].set_value(other_profile)
+    at.sidebar.text_input[0].set_value(session_token)
+    next(button for button in at.sidebar.button if button.label == "Open profile").click().run()
+    assert at.sidebar.error[0].value == "That recovery code belongs to a different profile."
+    at.sidebar.selectbox[0].set_value(profile)
+    at.sidebar.text_input[0].set_value(session_token)
+    next(button for button in at.sidebar.button if button.label == "Open profile").click().run()
+    assert at.session_state.demo_patient == {**profile, "session_token": session_token}
+    send(at, "Hello again")
+    assert chat_headers == [{"X-Patient-Session": session_token}] * 3
+    assert not at.exception
