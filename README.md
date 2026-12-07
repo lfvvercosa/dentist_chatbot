@@ -4,7 +4,7 @@ A conversational assistant for a (fictional) dental clinic, built in four increm
 
 Planning documents live in [documents/](documents/). Per-version scope and decisions live in [docs/](docs/).
 
-## Current release: V2 (`v2.0`)
+## Current release (`v3.0`)
 
 A Streamlit chat backed by FastAPI and Claude answers clinic questions from
 [config/clinic.yaml](config/clinic.yaml), handles demo booking and cancellation, and directs
@@ -12,16 +12,18 @@ patients with urgent symptoms to professional care. The backend uses Claude's es
 decision to select the configured guidance. The assistant replies in Portuguese or English,
 matching the patient.
 
-```
-Streamlit  →  FastAPI /chat  →  ConversationService  →  Claude
-(display)     (HTTP only)       (history, logging)      (LLM)
-```
+V3 uses [LangGraph](docs/v3-scope.md#interaction-scheduling-and-reply) to coordinate triage,
+scheduling, and reply recording. The chat API reports version `3.0.0` in `/openapi.json`.
+Enable [PostgreSQL](docs/v3-scope.md#postgresql-restart-recovery) to retain conversation state
+and appointments across API restarts. In Streamlit, a [demo patient profile](docs/v3-scope.md#demo-patient-profiles)
+can recover its appointments and [reschedule a booking](docs/v3-scope.md#reschedule-a-demo-appointment)
+after confirming an exact new time with the same dentist and service.
 
-V2 uses mock calendars by default. Local developers can opt in to dedicated Google test
-calendars. See the [V2 scope and acceptance checklist](docs/v2-scope.md),
-[V2 decisions](docs/v2-decisions.md), and [live English and Portuguese results](docs/v2-evaluation.md).
-The original FAQ and appointment-request chatbot remains available at `v1.0`.
-See the [V1 scope](docs/v1-scope.md) and [V1 decisions](docs/v1-decisions.md).
+Use `git switch --detach v3.0` to check out the release, then follow [Setup](#setup) and
+[Run the chat](#run-the-chat). The earlier releases are available at `v1.0` and `v2.0`.
+[V1 scope](docs/v1-scope.md) · [V2 architecture](docs/v2-summary.md) · [V3 release decisions](docs/v3-decisions.md)
+
+## Booking and cancellation workflow
 
 The active app collects service, dentist, date/range, and time preferences, calculates checked
 demo options, and stores an exact selection. Python validates IDs, eligibility, hours, duration,
@@ -65,7 +67,7 @@ proposes `booking_request_update.action=new` with the current verified operation
 validates that binding and new preferences before archiving the old result in `completed_bookings`.
 Unmentioned preferences reset. This turn cannot also select or approve a booking. Ordinary
 repeats retain the existing result. Draft abandonment leaves earlier events intact.
-Cancellation of the current verified booking uses its own confirmation. V2 defers rescheduling.
+Cancellation of the current verified booking uses its own confirmation.
 
 `booking_operation` is independent of the editable draft and saved before calendar I/O. Later
 failures cannot erase it. Prompts include this operation, verified history, calendar mode, and whether
@@ -78,33 +80,14 @@ stopping at `ready_to_book`; foundational tests and isolated demos use this mode
 and the evaluation runner inject BookingService. Raw calendar methods alone enforce no consent
 or clinic rules.
 
-These guarantees cover one local process sharing service instances. Same-conversation turns
-wait on a `threading.Lock`; different conversations proceed independently. The dentist lock
-covers recheck/create/verification so competing guarded requests cannot both occupy the same
-interval. This provides neither FIFO ordering, generic message deduplication, nor protection
-against independent writers. Restart or `--reload` loses state, locks, operations, and mock
-events. Offers are unreserved snapshots; there is no offer-age TTL.
+The API serializes turns in the same conversation, using a PostgreSQL lock when persistence is
+enabled and a process-local lock otherwise. The dentist lock covers the calendar recheck,
+write, and verification within one API process. Offers are unreserved snapshots of availability.
 
-## V3 development on `main`
-
-The [V3 chat graph](docs/v3-scope.md#interaction-scheduling-and-reply) coordinates interaction and
-triage, scheduling, and reply delivery. It checkpoints the last accepted reply language for each
-conversation.
-Optional [PostgreSQL persistence](docs/v3-scope.md#postgresql-restart-recovery) lets a conversation
-resume after an API restart and stores booking operations in an `appointments` table.
-The Streamlit sidebar can create a [local demo patient profile](docs/v3-scope.md#demo-patient-profiles)
-and display its verified appointments.
-With a demo profile open, chat can [reschedule an upcoming booking](docs/v3-scope.md#reschedule-a-demo-appointment)
-to an exact new date and time with the same dentist and service.
 The API terminal shows [local chat diagnostics](docs/v3-scope.md#local-chat-observability) for
 graph routing, calendar outcomes, and failures.
 Run the [V3 workflow evaluation](docs/v3-scope.md#durable-workflow-evaluation) to check
 booking, ownership, rescheduling recovery, and cancellation in English and Portuguese.
-The `/chat` contract stays the same, and `/openapi.json` reports `3.0.0.dev0` for this development
-build. Run `uv sync` to install the updated dependencies.
-
-Use `git switch --detach v2.0` for the released V2 Python workflow in a checkout containing that
-tag. Return to V3 development with `git switch main`.
 
 ## Offline complete mock chat demo
 
@@ -405,8 +388,8 @@ out-of-horizon date ranges raise SlotSearchError without silent trimming; no mat
 returns [], while a failed required calendar read raises CalendarError without partial offers.
 Time calculations use UTC instants and the configured clinic timezone for local preferences.
 The returned AppointmentSlot values carry service ID, dentist ID, and an exact TimeInterval.
-Chat uses the same calculator, then resolves selections and records approval of exact saved
-summaries. Guarded calendar writes from chat remain later work.
+Chat uses the same calculator, then resolves selections and requires approval of exact saved
+summaries before performing a calendar write.
 
 ## Setup
 
@@ -474,9 +457,9 @@ To chat while stepping through the backend, follow [the debugger walkthrough](do
 Streamlit chat requests wait at breakpoints without a timeout.
 Keep the API running without `--reload` so its in-memory conversation survives
 between turns. The local VS Code compound starts the debug API and Streamlit together.
-If a request fails, the API terminal contains the underlying error; Streamlit shows the public
-503 response. See the walkthrough's troubleshooting notes. Claude receives an SDK-transformed
-schema; returned decisions still undergo full Pydantic validation.
+If a request fails, the API terminal shows the failure category and provider status when
+available. Streamlit shows the public 503 response. The Claude adapter adapts the outgoing
+schema for the provider and validates returned decisions against the full Pydantic schema.
 
 ## Check a Google test calendar in Streamlit
 
@@ -691,13 +674,14 @@ context, English/Portuguese replies, and instructions attempting to suppress esc
   [rescheduling](docs/v3-scope.md#reschedule-a-demo-appointment).
   Offers are unreserved snapshots, and the exact selected slot
   is rechecked before creation. There is no offer-age TTL.
-- Single-process locks coordinate shared services only. Restarts lose all mock events and
-  operation tracking; there is no durable recovery or protection against external writers.
-- History belongs to one API process and disappears on restart. It has no length cap or
-  expiration. "New conversation" changes the id; it does not delete the previous server history.
+- Calendar write guards coordinate within one API process. Independent calendar writers can
+  still change availability between a recheck and a write.
+- PostgreSQL preserves chat history and appointment records across restarts. Mock calendar
+  events live in the API process and disappear on restart. History has no length cap or expiry.
+  "New conversation" starts a fresh thread and keeps the earlier thread on the server.
 - Escalation recognition depends on Claude and may be incorrect. The fixed templates are
   learning examples, not clinically validated policies. Nobody is automatically notified.
-- Authentication, rate limiting, durable storage, and patient-data retention/deletion workflows
-  are outside V1. Use fictional data for this local learning demo.
+- Demo profile recovery uses local recovery codes. Production authentication, rate limits,
+  and patient-data retention and deletion are outside this release. Use fictional data.
 - Clinic details and phone numbers are fictional. Model comparisons, repeated-run reliability
   measurements, and remaining style refinements are follow-up work.

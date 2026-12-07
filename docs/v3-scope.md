@@ -1,5 +1,8 @@
 # V3 scope
 
+**V3 is released at `v3.0` with package and API version `3.0.0`.**
+See the [release decisions and verification](v3-decisions.md).
+
 The [V3 roadmap](../documents/02_FOUR_VERSION_ROADMAP.md#v3--langgraph-durable-state-and-multi-agent-orchestration)
 starts with LangGraph and in-memory checkpoints. The offline V2 release suite at `18f52c4`
 is the behavior baseline.
@@ -235,8 +238,5 @@ defines three V3 learning stages. This checklist expands them into nine delivery
 8. [x] **Evaluate the full workflow and verify a fresh install.** The English and Portuguese
    cases and all 773 tests passed in a fresh Git clone with locked dependencies and PostgreSQL.
    Ruff checks passed. [Workflow evaluation](#durable-workflow-evaluation)
-9. [ ] **Release V3.** The current version is `3.0.0.dev0`.
-   1. Commit the evaluation and documentation, then set the package and API version to `3.0.0`
-      and update the lockfile and release notes.
-   2. Rerun the PostgreSQL test suite, workflow evaluation, and Ruff checks on the release code.
-   3. Commit and tag `v3.0`, then verify that a fresh checkout of the tag installs and runs.
+9. [x] **Release V3.** Package and API version `3.0.0` match the `v3.0` tag. A fresh checkout of
+   the tag installs from the lockfile and passes the release checks. [Verification](v3-decisions.md#verification)

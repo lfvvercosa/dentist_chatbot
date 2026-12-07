@@ -1,6 +1,6 @@
 [project]
 name = "dentist-chatbot"
-version = "3.0.0.dev0"
+version = "3.0.0"
 description = "Dental clinic AI assistant, built incrementally"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
