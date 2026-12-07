@@ -65,7 +65,7 @@ proposes `booking_request_update.action=new` with the current verified operation
 validates that binding and new preferences before archiving the old result in `completed_bookings`.
 Unmentioned preferences reset. This turn cannot also select or approve a booking. Ordinary
 repeats retain the existing result. Draft abandonment leaves earlier events intact.
-Cancellation of the current verified booking uses its own confirmation. Rescheduling is deferred.
+Cancellation of the current verified booking uses its own confirmation. V2 defers rescheduling.
 
 `booking_operation` is independent of the editable draft and saved before calendar I/O. Later
 failures cannot erase it. Prompts include this operation, verified history, calendar mode, and whether
@@ -94,6 +94,8 @@ Optional [PostgreSQL persistence](docs/v3-scope.md#postgresql-restart-recovery) 
 resume after an API restart and stores booking operations in an `appointments` table.
 The Streamlit sidebar can create a [local demo patient profile](docs/v3-scope.md#demo-patient-profiles)
 and display its verified appointments.
+With a demo profile open, chat can [reschedule an upcoming booking](docs/v3-scope.md#reschedule-a-demo-appointment)
+to an exact new date and time with the same dentist and service.
 The `/chat` contract stays the same, and `/openapi.json` reports `3.0.0.dev0` for this development
 build. Run `uv sync` to install the updated dependencies.
 
@@ -681,7 +683,8 @@ context, English/Portuguese replies, and instructions attempting to suppress esc
 
 - Chat handles fictional appointments in mock calendars or opt-in Google test calendars.
   Google mode can recover active demo bookings by reference. Mock cancellation applies to the
-  current verified booking in the same chat and API process. Rescheduling is deferred.
+  current verified booking in the same chat and API process. V3 demo profiles support
+  [rescheduling](docs/v3-scope.md#reschedule-a-demo-appointment).
   Offers are unreserved snapshots, and the exact selected slot
   is rechecked before creation. There is no offer-age TTL.
 - Single-process locks coordinate shared services only. Restarts lose all mock events and

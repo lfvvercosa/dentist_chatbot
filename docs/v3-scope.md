@@ -53,7 +53,7 @@ and appointment tables and runs LangGraph's checkpoint migrations.
 | Table | Data |
 | --- | --- |
 | `dentist_conversations` | One JSONB snapshot per conversation with accepted messages, the scheduling draft, `booking_operation_id`, and `completed_booking_ids`. |
-| `appointments` | One row per `operation_id` with the approved slot, dentist, service, provider event ID, and booking and cancellation statuses. |
+| `appointments` | One row per `operation_id` with the verified slot, dentist, service, provider event ID, booking and cancellation statuses, and any approved move awaiting verification. |
 | `patients` | Local demo profiles with a fictional display name and a hashed session credential. |
 | LangGraph checkpoint tables | The graph's checkpoints store the last accepted reply language under the conversation thread key. |
 
@@ -135,3 +135,24 @@ verified bookings and recovery after a failed calendar read-back. An upgrade che
 PostgreSQL database also resumed an English draft after the old graph had accepted one message
 and rejected a subsequent one. The new graph retained the accepted history and language and
 continued collecting the date for the same appointment draft.
+
+## Reschedule a demo appointment
+
+Open a demo patient profile in Streamlit and copy an upcoming booking’s `DEMO-…` reference from
+**View appointments**. With the Google test connection restored, ask for a new date and exact start
+time in the clinic timezone. For example, say “Move DEMO-… to Friday at 3 p.m.” The backend finds
+the booking under that profile, checks the time, and shows the current and proposed slots. Confirm
+that exact summary in a later message to move it. The feature keeps the same dentist and service,
+and the new slot must be outside the current slot. A cancellation summary saved before this feature
+needs to be requested again so it can bind to the appointment’s current revision.
+
+On confirmation the backend rechecks availability and records the approved target in PostgreSQL.
+It updates the original event's start and end using its Google Calendar event ID and `If-Match`
+header. A fresh read must match the exact new slot before PostgreSQL switches to it. The demo
+reference stays the same. In mock mode, the same flow works while the mock event is in memory.
+[Google Calendar conditional modification](https://developers.google.com/workspace/calendar/api/guides/version-resources)
+
+If the calendar result is uncertain, **View appointments** shows `rescheduling_pending` with the
+last verified time. After reopening the profile, ask “Check the reschedule for DEMO-…”. This reads
+the same event and records a verified move when it finds the exact target. An unresolved move
+blocks further changes to that appointment and needs review if the matching event cannot be found.
