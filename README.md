@@ -87,8 +87,9 @@ events. Offers are unreserved snapshots; there is no offer-age TTL.
 
 ## V3 development on `main`
 
-The first [V3 slice](docs/v3-scope.md) uses LangGraph to plan and complete each chat turn.
-The graph checkpoints the last accepted reply language for each conversation.
+The [V3 chat graph](docs/v3-scope.md#interaction-scheduling-and-reply) coordinates interaction and
+triage, scheduling, and reply delivery. It checkpoints the last accepted reply language for each
+conversation.
 Optional [PostgreSQL persistence](docs/v3-scope.md#postgresql-restart-recovery) lets a conversation
 resume after an API restart and stores booking operations in an `appointments` table.
 The Streamlit sidebar can create a [local demo patient profile](docs/v3-scope.md#demo-patient-profiles)

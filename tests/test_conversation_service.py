@@ -176,12 +176,16 @@ def test_unrelated_faq_preserves_the_pending_booking_stage(service, fake_llm):
 
 @pytest.mark.parametrize("level", ["urgent", "emergency"])
 def test_escalation_stops_preference_collection_even_with_booking_intent(
-    service, fake_llm, escalation_service, level
+    service, fake_llm, escalation_service, level, monkeypatch
 ):
     fake_llm.intent = "booking"
     service.handle_message("conv-1", "I'd like an appointment")
     fake_llm.escalation = level
 
+    def unexpected_scheduling(*args):
+        pytest.fail("An escalation must go directly to the reply node")
+
+    monkeypatch.setattr(service._workflow, "process", unexpected_scheduling)
     reply = service.handle_message("conv-1", "Help, I need an appointment urgently")
 
     assert reply == escalation_service.reply(level, "pt")

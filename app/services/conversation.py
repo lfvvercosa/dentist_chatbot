@@ -28,6 +28,7 @@ from app.services.booking.service import BookingService
 from app.services.booking.turn import BookingTurnService
 from app.services.escalation import EscalationService
 from app.services.scheduling.availability import AvailabilityService
+from app.services.scheduling.confirmation import clear_booking
 from app.services.scheduling.workflow import SchedulingWorkflow, TurnOutcome
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,7 @@ logger = logging.getLogger(__name__)
 
 class _TurnState(TypedDict, total=False):
     language: ResponseLanguage
+    now: Annotated[datetime, UntrackedValue]
     result: Annotated[LLMResult, UntrackedValue]
     outcome: Annotated[TurnOutcome, UntrackedValue]
     reply: Annotated[str, UntrackedValue]
@@ -75,9 +77,9 @@ class ConversationService:
         self._llm = llm
         self._system_prompt = system_prompt
         self._calendar_mode = calendar_mode
+        self._escalation = escalation
         self._workflow = SchedulingWorkflow(
             clinic,
-            escalation,
             availability,
             lookup_enabled=calendar_mode == "google_test" and booking is not None,
         )
@@ -100,10 +102,11 @@ class ConversationService:
             else None
         )
         graph = StateGraph(_TurnState, context_schema=_TurnContext)
-        graph.add_node("plan_turn", self._plan_turn)
-        graph.add_node("complete_turn", self._complete_turn)
-        graph.add_edge(START, "plan_turn")
-        graph.add_edge("complete_turn", END)
+        graph.add_node("interpret_and_triage", self._interpret_and_triage)
+        graph.add_node("handle_scheduling", self._handle_scheduling)
+        graph.add_node("record_reply", self._record_reply)
+        graph.add_edge(START, "interpret_and_triage")
+        graph.add_edge("record_reply", END)
         self._graph = graph.compile(
             checkpointer=checkpointer if checkpointer is not None else InMemorySaver()
         )
@@ -150,9 +153,9 @@ class ConversationService:
             )
         return output["reply"]
 
-    def _plan_turn(
+    def _interpret_and_triage(
         self, graph_state: _TurnState, runtime: Runtime[_TurnContext]
-    ) -> Command[Literal["complete_turn", "__end__"]]:
+    ) -> Command[Literal["handle_scheduling", "record_reply", "__end__"]]:
         turn = runtime.context
         state = turn.state
         try:
@@ -165,28 +168,26 @@ class ConversationService:
                 calendar_mode=self._calendar_mode,
             )
             result = self._llm.generate(prompt, [*state.messages, turn.user_message])
-            outcome = self._workflow.process(state, result, now)
         except LLMError as exc:
-            logger.warning(
-                "chat request_id=%s conversation_id=%s outcome=error latency_ms=%d error=%r",
-                turn.request_id,
-                turn.conversation_id,
-                _elapsed_ms(turn.start),
-                str(exc),
-            )
-            if self._booking_turn is not None:
-                fallback = self._booking_turn.interpretation_failure_reply(
-                    state, graph_state.get("language", "pt")
-                )
-                if fallback is not None:
-                    return Command(update={"reply": fallback}, goto=END)
-            raise
-        return Command(update={"result": result, "outcome": outcome}, goto="complete_turn")
+            return self._interpretation_failed(turn, graph_state, exc)
 
-    def _complete_turn(self, graph_state: _TurnState, runtime: Runtime[_TurnContext]) -> _TurnState:
+        escalation_reply = self._escalation.reply(result.escalation, result.language)
+        if escalation_reply is not None:
+            outcome = TurnOutcome(next_state=clear_booking(state), reply=escalation_reply)
+            return Command(update={"result": result, "outcome": outcome}, goto="record_reply")
+        return Command(update={"result": result, "now": now}, goto="handle_scheduling")
+
+    def _handle_scheduling(
+        self, graph_state: _TurnState, runtime: Runtime[_TurnContext]
+    ) -> Command[Literal["record_reply", "__end__"]]:
         turn = runtime.context
         state = turn.state
-        result, outcome = graph_state["result"], graph_state["outcome"]
+        result = graph_state["result"]
+        try:
+            outcome = self._workflow.process(state, result, graph_state["now"])
+        except LLMError as exc:
+            return self._interpretation_failed(turn, graph_state, exc)
+
         if outcome.start_new_booking:
             operation = state.booking_operation
             # Workflow already validated a reference to this exact verified operation.
@@ -197,8 +198,9 @@ class ConversationService:
             ):
                 state.completed_bookings = [*state.completed_bookings, operation]
             state.booking_operation = None
-        _apply_state(state, outcome.next_state)
-        if self._booking_turn is not None:
+        if self._booking_turn is not None and outcome.booking_action != "none":
+            # Guarded actions use the accepted draft and register operations on canonical state.
+            _apply_state(state, outcome.next_state)
             outcome = self._booking_turn.complete(
                 state,
                 result,
@@ -206,7 +208,13 @@ class ConversationService:
                 save_before_write=turn.save_state,
                 patient_id=turn.patient_id,
             )
-            _apply_state(state, outcome.next_state)
+        return Command(update={"outcome": outcome}, goto="record_reply")
+
+    def _record_reply(self, graph_state: _TurnState, runtime: Runtime[_TurnContext]) -> _TurnState:
+        turn = runtime.context
+        state = turn.state
+        result, outcome = graph_state["result"], graph_state["outcome"]
+        _apply_state(state, outcome.next_state)
         outcome = replace(outcome, next_state=state)
         # Save only the actual successful reply; workflows never edit message history.
         state.messages.extend([turn.user_message, ChatMessage("assistant", outcome.reply)])
@@ -214,6 +222,24 @@ class ConversationService:
             turn.save_state()
         _log_success(turn.request_id, turn.conversation_id, result, outcome, turn.start)
         return {"reply": outcome.reply, "language": result.language}
+
+    def _interpretation_failed(
+        self, turn: _TurnContext, graph_state: _TurnState, error: LLMError
+    ) -> Command[Literal["__end__"]]:
+        logger.warning(
+            "chat request_id=%s conversation_id=%s outcome=error latency_ms=%d error=%r",
+            turn.request_id,
+            turn.conversation_id,
+            _elapsed_ms(turn.start),
+            str(error),
+        )
+        if self._booking_turn is not None:
+            fallback = self._booking_turn.interpretation_failure_reply(
+                turn.state, graph_state.get("language", "pt")
+            )
+            if fallback is not None:
+                return Command(update={"reply": fallback}, goto=END)
+        raise error
 
     def _current_time(self) -> datetime:
         now = self._clock()

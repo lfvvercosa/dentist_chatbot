@@ -28,18 +28,18 @@ The compound's Stop button stops both processes. Pausing and continuing preserve
 
 ## First message
 
-In `app/services/conversation.py`, click the gutter to add breakpoints on these statements
-inside `_process_turn`. `handle_message` first obtains that conversation's lock and then calls
-this method. Concurrent turns for the same conversation wait until the current turn completes.
+In `app/services/conversation.py`, click the gutter to add breakpoints in the graph nodes.
+`handle_message` obtains the conversation lock before invoking the graph. Concurrent turns for
+the same conversation wait until the current turn completes.
 
 | Statement | What is available when paused there |
 |---|---|
-| `now = self._current_time()` | `message`, `conversation_id`, and loaded `state`, including prior history |
-| `outcome = self._workflow.process(state, result, now)` | `result`: the validated model reply and structured proposals, before Python applies scheduling decisions |
-| `return outcome.reply` | Final `outcome.reply`, accepted state, and the saved user/assistant messages |
+| `now = self._current_time()` in `_interpret_and_triage` | `turn.user_message`, `turn.conversation_id`, and loaded `state`, including prior history |
+| `outcome = self._workflow.process(state, result, graph_state["now"])` in `_handle_scheduling` | The validated model reply and structured proposals in `result`, before Python applies scheduling decisions |
+| `return {"reply": outcome.reply, "language": result.language}` in `_record_reply` | Final `outcome.reply`, accepted state, and the saved user and assistant messages |
 
 Send **“Quero marcar uma consulta”** in Streamlit. It should stay on “Thinking...” while paused.
-At the first breakpoint, inspect `message` and `state.messages`. Use F10 (Step Over) to run one
+At the first breakpoint, inspect `turn.user_message` and `state.messages`. Use F10 (Step Over) to run one
 line at a time: capture the clock, build the prompt, then make the model call. That model call
 needs to finish before `result` becomes available.
 
@@ -49,10 +49,10 @@ Shift+F11 steps out of the current function. F5 continues to the next enabled br
 These are VS Code's default debugger shortcuts; the toolbar has the same controls.
 
 For this first message, we expect a consultation preference and a backend question about the
-next missing detail. Actual extraction depends on the live model. The workflow checks escalation,
-routes the intent, validates proposals, and selects the reply.
+next missing detail. Actual extraction depends on the live model. The first node routes escalation
+guidance straight to `_record_reply`. The scheduling node validates proposals for other turns.
 
-At `return outcome.reply`, inspect:
+At the return in `_record_reply`, inspect:
 
 ```python
 outcome.reply  # exact text about to be returned to Streamlit
@@ -73,7 +73,8 @@ highlighted statement and the relevant proposal/stage when asking for help with 
 
 | Function | Responsibility to observe |
 |---|---|
-| `SchedulingWorkflow.process` | Escalation, FAQ, or booking route |
+| `_interpret_and_triage` | One model call and direct routing of escalation guidance |
+| `SchedulingWorkflow.process` | FAQ and scheduling outcomes |
 | `PreferenceResolver.resolve` | Detached preference changes, validation, and completeness |
 | `AvailabilityService.find_slots` | Exact candidates calculated through the mock calendar |
 | `resolve_slot_selection` | Lookup of a saved option without another calendar read |

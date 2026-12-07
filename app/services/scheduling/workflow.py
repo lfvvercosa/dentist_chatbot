@@ -10,7 +10,6 @@ from app.llm.client import LLMResult, ResponseLanguage
 from app.schemas.booking import BookingOperation, CancellationProposal, CancellationUpdate
 from app.schemas.conversation import ConversationState
 from app.services.calendars.calendar import CalendarError
-from app.services.escalation import EscalationService
 from app.services.scheduling.availability import AvailabilityService, SlotSearchError
 from app.services.scheduling.booking_replies import cancellation_summary_reply, operation_reply
 from app.services.scheduling.confirmation import (
@@ -57,22 +56,17 @@ class SchedulingWorkflow:
     def __init__(
         self,
         clinic: ClinicConfig,
-        escalation: EscalationService,
         availability: AvailabilityService,
         *,
         lookup_enabled: bool = False,
     ):
         self._clinic = clinic
-        self._escalation = escalation
         self._availability = availability
         self._preferences = PreferenceResolver(clinic)
         self._lookup_enabled = lookup_enabled
 
     def process(self, state: ConversationState, result: LLMResult, now: datetime) -> TurnOutcome:
         """Return a proposed turn; now is the caller's captured clinic-local clock."""
-        escalation_reply = self._escalation.reply(result.escalation, result.language)
-        if escalation_reply is not None:
-            return TurnOutcome(next_state=clear_booking(state), reply=escalation_reply)
         if result.cancellation_update is not None:
             return self._cancellation_turn(state, result, result.cancellation_update)
         if self._lookup_enabled and result.booking_lookup and result.intent == "other":

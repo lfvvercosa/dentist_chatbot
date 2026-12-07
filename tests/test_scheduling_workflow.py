@@ -48,10 +48,8 @@ def accepted():
 
 
 @pytest.fixture
-def workflow(clinic_config, escalation_service, availability_factory):
-    return SchedulingWorkflow(
-        clinic_config, escalation_service, availability_factory(clinic_config)
-    )
+def workflow(clinic_config, availability_factory):
+    return SchedulingWorkflow(clinic_config, availability_factory(clinic_config))
 
 
 def test_workflow_proposes_new_offers_without_changing_accepted_state_or_history(

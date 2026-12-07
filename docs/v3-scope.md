@@ -6,20 +6,18 @@ is the behavior baseline.
 
 ## First slice
 
-`POST /chat` enters `ConversationService` and acquires the existing per-conversation lock.
-LangGraph runs `plan_turn`, which calls the existing LLM adapter and Python scheduling workflow.
-A valid plan goes to `complete_turn`, where the existing services apply the draft, execute any
-guarded calendar action, and save the final backend reply. If interpretation fails and a booking
-operation is protected, the graph returns the recorded-status reply using the last accepted
-language. Other interpretation failures still produce HTTP 503.
+The first graph used two nodes under the per-conversation lock. `plan_turn` called the LLM adapter
+and scheduling workflow. `complete_turn` applied the draft, ran guarded calendar actions, and saved
+the backend reply. A protected booking operation could supply a recorded-status reply after an
+interpretation failure. Other interpretation failures produced HTTP 503.
 
-`InMemorySaver` uses `thread_id = conversation_id` as received by the service. Google test mode
-uses the route's existing session-scoped conversation key. The last accepted reply language is
-the checkpointed application state. Messages and appointment state live in the existing
-`ConversationState` so booking and cancellation operations can be registered and verified under
-the same guards as V2. Model results and replies are carried in untracked channels during a turn.
-Each HTTP request starts at `plan_turn` with the current message. The in-memory state and
-checkpoints are lost when the API process restarts.
+`InMemorySaver` uses `thread_id = conversation_id` as received by the service. The chat route
+scopes the key to the calendar session for Google test guests and to the profile for signed-in
+demo patients. The last accepted reply language is the checkpointed application state.
+`ConversationState` holds messages and appointment state. Booking and cancellation operations
+use the V2 guards. Model results and replies are carried in untracked channels during a turn.
+Each HTTP request starts a new turn with the current message. The in-memory state and checkpoints
+are lost when the API process restarts.
 
 ### Offline verification
 
@@ -37,7 +35,7 @@ including recovery after a simulated read-back failure.
 
 ## Code layout
 
-[`ConversationService`](../app/services/conversation.py) runs the two LangGraph nodes and connects
+[`ConversationService`](../app/services/conversation.py) runs the LangGraph nodes and connects
 the model, scheduling workflow, and booking service.
 
 | Package | Responsibility |
@@ -81,7 +79,7 @@ CONVERSATION_DATABASE_URL=postgresql://postgres:dentist-local@127.0.0.1:55432/de
 
 Send **“Quero uma limpeza”** through Streamlit, restart FastAPI, and send **“Qualquer dentista”**
 in the same tab. The chatbot should remember the cleaning and ask for a date. A new conversation
-ID starts a fresh draft. Google test mode scopes state to its authorized calendar session.
+ID starts a fresh draft. Google test guests also need the same calendar session for the same draft.
 
 The service commits the appointment row and its conversation reference together before a calendar
 write. It updates the same row after verification. If the API stops after the write, the next turn
@@ -110,3 +108,30 @@ The backend resolves profile credentials separately from the model and associate
 and appointments using their PostgreSQL `patient_id` fields. Older records stay associated with the
 guest demo flow. Google test calendar access still requires its own connection and applies profile
 ownership when listing calendar events.
+
+## Interaction, scheduling, and reply
+
+LangGraph coordinates three responsibilities under the existing conversation lock.
+
+| Node | Responsibility |
+| --- | --- |
+| `interpret_and_triage` | Capture the clinic clock and ask Claude for a single structured decision. Urgent or emergency decisions select configured guidance, clear the scheduling draft and pending approvals, and go directly to `record_reply`. |
+| `handle_scheduling` | Validate the decision against the saved draft and the same clinic clock. Use the existing scheduling and booking services for availability, exact confirmation, calendar actions, and read-back. |
+| `record_reply` | Apply the final draft state, save the actual user and assistant messages, and return the reply through `/chat`. The accepted language is checkpointed here. |
+
+If model interpretation or proposal validation fails, a protected operation supplies a recorded-status
+reply in the last accepted language without reaching `record_reply`. Other interpretation failures
+still produce HTTP 503. The clock, model decision, proposed outcome, and reply travel through
+untracked graph channels. PostgreSQL snapshots and appointment rows remain the business records.
+
+The two-node graph grouped triage with scheduling and calendar execution with reply recording.
+The three-node graph makes it possible to see that an escalation bypasses scheduling and that a
+calendar result is available before the reply is saved. Ordinary turns take one additional graph
+step and still make one Claude call. Scheduling and reply delivery use the existing deterministic
+services. Communication in this slice is the chat reply.
+
+The offline demo produced identical output on the two graphs across ten turns, including two
+verified bookings and recovery after a failed calendar read-back. An upgrade check against one
+PostgreSQL database also resumed an English draft after the old graph had accepted one message
+and rejected a subsequent one. The new graph retained the accepted history and language and
+continued collecting the date for the same appointment draft.
