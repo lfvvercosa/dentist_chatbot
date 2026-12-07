@@ -22,7 +22,7 @@ from app.schemas.appointment import (
     TimePreferenceUpdate,
 )
 from app.schemas.assistant import AssistantDecision
-from app.schemas.booking import CancellationUpdate
+from app.schemas.booking import CancellationUpdate, RescheduleUpdate
 from app.services.conversation import ConversationService
 
 _REQUEST = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
@@ -171,6 +171,23 @@ def test_adapter_validates_and_transports_cancellation_confirmation():
     )
     with pytest.raises(LLMError, match="invalid assistant decision"):
         make_client(sdk).generate("system", [ChatMessage("user", "Confirm cancellation")])
+
+
+def test_adapter_carries_the_exact_reschedule_proposal_id():
+    reference = "00000000-0000-4000-8000-000000000001"
+    update = {"action": "confirm", "proposal_id": reference}
+    sdk = StubSDK(
+        response=make_response(raw=json.dumps(_VALID_DECISION | {"reschedule_update": update}))
+    )
+    result = make_client(sdk).generate("system", [ChatMessage("user", "Confirm the new time")])
+    assert result.reschedule_update == RescheduleUpdate(action="confirm", proposal_id=reference)
+
+    update["start"] = "12:00:00"
+    sdk = StubSDK(
+        response=make_response(raw=json.dumps(_VALID_DECISION | {"reschedule_update": update}))
+    )
+    with pytest.raises(LLMError, match="invalid assistant decision"):
+        make_client(sdk).generate("system", [ChatMessage("user", "Confirm at noon instead")])
 
 
 def test_sends_request_and_returns_text_and_usage():

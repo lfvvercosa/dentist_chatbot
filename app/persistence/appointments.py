@@ -4,9 +4,10 @@ from uuid import UUID
 
 from psycopg import Connection
 from psycopg.rows import DictRow, dict_row
+from psycopg.types.json import Jsonb
 
 from app.schemas.appointment import AppointmentSlot, BookingProposal
-from app.schemas.booking import BookingOperation
+from app.schemas.booking import BookingOperation, RescheduleProposal
 from app.schemas.calendar import TimeInterval
 
 CREATE_APPOINTMENTS = """
@@ -84,8 +85,9 @@ def save_appointment(
         """
         INSERT INTO appointments (
             operation_id, conversation_id, proposal_id, dentist_id, service_id,
-            starts_at, ends_at, calendar_event_id, status, cancellation_status, patient_id
-        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            starts_at, ends_at, calendar_event_id, status, cancellation_status, patient_id,
+            pending_reschedule
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (operation_id) DO NOTHING
         """,
         (
@@ -100,6 +102,7 @@ def save_appointment(
             operation.status,
             operation.cancellation_status,
             patient_id,
+            _pending_reschedule(operation),
         ),
     )
     if inserted.rowcount == 1:
@@ -149,31 +152,55 @@ def _operation_from_row(row: DictRow) -> BookingOperation:
         event_id=row["calendar_event_id"],
         status=row["status"],
         cancellation_status=row["cancellation_status"],
+        pending_reschedule=row["pending_reschedule"],
     )
+
+
+def _pending_reschedule(operation: BookingOperation) -> Jsonb | None:
+    pending = operation.pending_reschedule
+    return Jsonb(pending.model_dump(mode="json")) if pending is not None else None
 
 
 def _update_appointment(
     conn: Connection, previous: BookingOperation, operation: BookingOperation
 ) -> None:
-    if previous.proposal != operation.proposal or (
-        previous.event_id is not None and previous.event_id != operation.event_id
-    ):
-        raise AppointmentStorageError("Cannot change the bound appointment or its calendar event")
+    if previous.event_id is not None and previous.event_id != operation.event_id:
+        raise AppointmentStorageError("Cannot change the bound calendar event")
+    pending: RescheduleProposal | None = previous.pending_reschedule
+    if previous.proposal != operation.proposal:
+        if (
+            pending is None
+            or operation.pending_reschedule is not None
+            or operation.proposal.proposal_id != pending.proposal_id
+            or operation.proposal.slot != pending.target
+        ):
+            raise AppointmentStorageError("Cannot change the appointment without a saved move")
+    elif pending is not None and operation.pending_reschedule not in (None, pending):
+        raise AppointmentStorageError("Cannot replace an unverified move")
+    interval = operation.proposal.slot.interval
     updated = conn.execute(
         """
         UPDATE appointments
-        SET status = %s, cancellation_status = %s, calendar_event_id = %s
+        SET status = %s, cancellation_status = %s, calendar_event_id = %s,
+            proposal_id = %s, starts_at = %s, ends_at = %s, pending_reschedule = %s
         WHERE operation_id = %s AND status = %s AND cancellation_status = %s
             AND calendar_event_id IS NOT DISTINCT FROM %s
+            AND proposal_id = %s AND pending_reschedule IS NOT DISTINCT FROM %s
         """,
         (
             operation.status,
             operation.cancellation_status,
             operation.event_id,
+            operation.proposal.proposal_id,
+            interval.start,
+            interval.end,
+            _pending_reschedule(operation),
             operation.operation_id,
             previous.status,
             previous.cancellation_status,
             previous.event_id,
+            previous.proposal.proposal_id,
+            _pending_reschedule(previous),
         ),
     )
     if updated.rowcount != 1:

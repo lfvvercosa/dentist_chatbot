@@ -14,6 +14,7 @@ from pydantic import ValidationError
 from app.persistence.appointments import (
     CREATE_APPOINTMENTS,
     AppointmentStorageError,
+    list_patient_appointments,
     load_appointments,
     save_appointment,
 )
@@ -121,6 +122,13 @@ class PostgresConversationStore:
         # Unregistered calendar events belong to the original guest demo flow.
         return {operation for operation in ids if owners.get(operation) == patient_id}
 
+    def patient_appointments(self, patient_id: UUID) -> list[BookingOperation]:
+        try:
+            with psycopg.connect(self._dsn) as conn:
+                return list_patient_appointments(conn, patient_id)
+        except (psycopg.Error, ValidationError):
+            raise ConversationStorageError("Could not read the patient's appointments") from None
+
 
 def _booking_operations(state: ConversationState) -> dict[UUID, BookingOperation]:
     operations = {operation.operation_id: operation for operation in state.completed_bookings}
@@ -225,6 +233,9 @@ def open_postgres_persistence(
                 CREATE INDEX IF NOT EXISTS appointments_patient_start_idx
                     ON appointments (patient_id, starts_at) WHERE status = 'verified'
                 """
+            )
+            conn.execute(
+                "ALTER TABLE appointments ADD COLUMN IF NOT EXISTS pending_reschedule jsonb"
             )
             _migrate_embedded_bookings(conn)
         PostgresSaver(conn).setup()

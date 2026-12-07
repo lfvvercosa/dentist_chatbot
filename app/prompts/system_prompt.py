@@ -26,6 +26,7 @@ def build_turn_prompt(
     now: datetime,
     booking_enabled: bool = False,
     calendar_mode: CalendarMode = "mock",
+    rescheduling_enabled: bool = False,
 ) -> str:
     """Append saved preferences and the request's current time in the clinic timezone."""
     context = {
@@ -80,9 +81,15 @@ def build_turn_prompt(
             ],
         },
     }
+    if rescheduling_enabled:
+        context["calendar"]["rescheduling_enabled"] = True
     if state.cancellation_proposal is not None:
         context["current_workflow_state"]["cancellation_proposal"] = (
-            state.cancellation_proposal.model_dump(mode="json")
+            state.cancellation_proposal.model_dump(mode="json", exclude={"booking_proposal_id"})
+        )
+    if state.reschedule_proposal is not None:
+        context["current_workflow_state"]["reschedule_proposal"] = (
+            state.reschedule_proposal.model_dump(mode="json")
         )
     return f"{system_prompt}\n\n## Current backend workflow state\n{json.dumps(context)}"
 

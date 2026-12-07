@@ -39,7 +39,14 @@ class TurnOutcome:
     preference_status: PreferenceStatus | None = None
     availability_outcome: AvailabilityOutcome = "not_searched"
     booking_action: Literal[
-        "none", "execute", "reconcile", "status", "cancel", "reconcile_cancellation", "lookup"
+        "none",
+        "execute",
+        "reconcile",
+        "status",
+        "cancel",
+        "reconcile_cancellation",
+        "lookup",
+        "reschedule",
     ] = "none"
     cancellation_operation_id: UUID | None = None
     cancellation_approval: UUID | None = None
@@ -67,6 +74,8 @@ class SchedulingWorkflow:
 
     def process(self, state: ConversationState, result: LLMResult, now: datetime) -> TurnOutcome:
         """Return a proposed turn; now is the caller's captured clinic-local clock."""
+        if result.reschedule_update is not None:
+            return TurnOutcome(next_state=state, reply=result.text, booking_action="reschedule")
         if result.cancellation_update is not None:
             return self._cancellation_turn(state, result, result.cancellation_update)
         if self._lookup_enabled and result.booking_lookup and result.intent == "other":
@@ -77,6 +86,11 @@ class SchedulingWorkflow:
             return TurnOutcome(next_state=draft, reply=reply)
         operation = state.booking_operation
         if operation is not None and operation.status != "failed" and result.intent == "booking":
+            if operation.pending_reschedule is not None:
+                return TurnOutcome(
+                    next_state=state,
+                    reply=operation_reply(operation, self._clinic, result.language),
+                )
             if state.cancellation_proposal is not None:
                 state = state.model_copy(update={"cancellation_proposal": None})
             if operation.cancellation_status == "unknown":
@@ -185,7 +199,7 @@ class SchedulingWorkflow:
             if proposal is not None and proposal.proposal_id == update.reference_id
             else None
         )
-        if operation is None:
+        if operation is None or operation.proposal.proposal_id != proposal.booking_proposal_id:
             reply = (
                 "Peça para cancelar o agendamento e confirme o resumo que eu mostrar."
                 if language == "pt"
@@ -222,6 +236,10 @@ class SchedulingWorkflow:
     def cancellation_request(
         self, state: ConversationState, operation: BookingOperation, language: ResponseLanguage
     ) -> TurnOutcome:
+        if operation.pending_reschedule is not None:
+            return TurnOutcome(
+                next_state=state, reply=operation_reply(operation, self._clinic, language)
+            )
         if operation.cancellation_status != "none":
             return TurnOutcome(
                 next_state=state,
@@ -233,9 +251,13 @@ class SchedulingWorkflow:
                 ),
                 cancellation_operation_id=operation.operation_id,
             )
-        proposal = CancellationProposal(operation_id=operation.operation_id)
+        proposal = CancellationProposal(
+            operation_id=operation.operation_id, booking_proposal_id=operation.proposal.proposal_id
+        )
         return TurnOutcome(
-            next_state=state.model_copy(update={"cancellation_proposal": proposal}),
+            next_state=state.model_copy(
+                update={"cancellation_proposal": proposal, "reschedule_proposal": None}
+            ),
             reply=cancellation_summary_reply(operation, self._clinic, language),
         )
 

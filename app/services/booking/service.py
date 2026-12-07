@@ -3,14 +3,21 @@
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from threading import Lock
 from typing import Literal
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
 from app.core.clinic_config import ClinicConfig
 from app.core.scheduling_config import SchedulingConfig
-from app.schemas.appointment import AppointmentSlot, BookingProposal
+from app.schemas.appointment import (
+    AppointmentSlot,
+    BookingProposal,
+    DatePreference,
+    DentistPreference,
+    TimePreference,
+)
 from app.schemas.booking import BookingOperation
 from app.schemas.calendar import CalendarEvent
 from app.schemas.conversation import ConversationState
@@ -57,6 +64,7 @@ class BookingService:
     ):
         self._calendar = calendar
         self._availability = AvailabilityService(clinic, calendar, settings)
+        self._timezone = ZoneInfo(clinic.timezone)
         self._clock = clock or (lambda: datetime.now(UTC))
         self._dentist_locks = {dentist.id: Lock() for dentist in clinic.dentists}
         self._registry_lock = Lock()
@@ -72,6 +80,7 @@ class BookingService:
         *,
         use_cached_cancellations: bool = True,
         visible_operations: Callable[[list[UUID]], set[UUID]] | None = None,
+        patient_bookings: dict[UUID, BookingOperation] | None = None,
     ) -> list[BookingOperation]:
         """Read live demo events into history without replacing the current chat operation."""
         events = self._calendar.list_demo_events()
@@ -90,6 +99,25 @@ class BookingService:
             known = (
                 current if event.operation_id == current_id else archived.get(event.operation_id)
             )
+            if patient_bookings is not None:
+                booking = patient_bookings.get(event.operation_id)
+                if booking is None:
+                    continue
+                if known is not None and known.status == "verified":
+                    booking = known
+                if booking.cancellation_status == "cancelled":
+                    continue
+                expected = _booking_event(booking)
+                pending = booking.pending_reschedule
+                if event != expected and (
+                    pending is None
+                    or event != expected.model_copy(update={"interval": pending.target.interval})
+                ):
+                    continue
+                recovered.append(booking)
+                if booking.operation_id != current_id:
+                    archived[booking.operation_id] = booking
+                continue
             cancellation_status = cancellations.get(
                 event.operation_id, known.cancellation_status if known is not None else "none"
             )
@@ -255,7 +283,11 @@ class BookingService:
 
         with guard:
             current = state.verified_booking(operation_id)
-            if current is None or current.event_id is None:
+            if (
+                current is None
+                or current.event_id is None
+                or current.pending_reschedule is not None
+            ):
                 return "rejected"
             saved_status = current.cancellation_status
             if save_before_write is None:
@@ -264,21 +296,14 @@ class BookingService:
             if saved_status == "cancelled":
                 self._save_cancellation(state, current, "cancelled")
                 return "cancelled"
-            slot = current.proposal.slot
-            expected = CalendarEvent(
-                event_id=current.event_id,
-                operation_id=current.operation_id,
-                dentist_id=slot.dentist_id,
-                service_id=slot.service_id,
-                interval=slot.interval,
-                status="active",
-            )
+            expected = _booking_event(current)
             if saved_status == "none":
                 proposal = state.cancellation_proposal
                 if (
                     proposal is None
                     or proposal.operation_id != current.operation_id
                     or proposal.proposal_id != approval_id
+                    or proposal.booking_proposal_id != current.proposal.proposal_id
                 ):
                     return "rejected"
                 self._save_cancellation(state, current, "unknown")
@@ -308,6 +333,107 @@ class BookingService:
             self._save_cancellation(state, current, "unknown")
             return "unknown"
 
+    def find_reschedule_slot(
+        self, booking: BookingOperation, day: date, start: time, now: datetime
+    ) -> AppointmentSlot | None:
+        original = booking.proposal.slot
+        slots = self._availability.find_slots(
+            service_id=original.service_id,
+            dentist=DentistPreference(kind="specific", dentist_id=original.dentist_id),
+            dates=DatePreference(start_date=day, end_date=day),
+            time_preference=TimePreference(kind="window", start_time=start, end_time=start),
+            now=now,
+        )
+        if len(slots) == 1 and not slots[0].interval.overlaps(original.interval):
+            return slots[0]
+        return None
+
+    def reschedule(
+        self,
+        state: ConversationState,
+        booking: BookingOperation,
+        *,
+        approval: UUID | None,
+        save_before_write: Callable[[], None],
+    ) -> Literal["moved", "pending", "unavailable", "read_error", "rejected"]:
+        original = booking.proposal.slot
+        guard = self._dentist_locks.get(original.dentist_id)
+        if guard is None or booking.event_id is None or booking.cancellation_status != "none":
+            return "rejected"
+        with guard:
+            pending = booking.pending_reschedule
+            expected = _booking_event(booking)
+            if pending is None:
+                pending = state.reschedule_proposal
+                if (
+                    pending is None
+                    or pending.proposal_id != approval
+                    or pending.operation_id != booking.operation_id
+                    or pending.previous_proposal_id != booking.proposal.proposal_id
+                    or pending.target.dentist_id != original.dentist_id
+                    or pending.target.service_id != original.service_id
+                    or pending.target.interval.overlaps(original.interval)
+                ):
+                    return "rejected"
+                now = self._clock()
+                if original.interval.start <= now:
+                    return "unavailable"
+                local_target = pending.target.interval.start.astimezone(self._timezone)
+                try:
+                    available = self.find_reschedule_slot(
+                        booking, local_target.date(), local_target.time(), now
+                    )
+                except CalendarError:
+                    return "read_error"
+                except SlotSearchError:
+                    return "unavailable"
+                if (
+                    available != pending.target
+                    or min(original.interval.start, pending.target.interval.start) <= self._clock()
+                ):
+                    return "unavailable"
+                self._replace_booking(
+                    state, booking.model_copy(update={"pending_reschedule": pending})
+                )
+                try:
+                    save_before_write()
+                except Exception:
+                    self._replace_booking(state, booking)
+                    raise
+                try:
+                    self._calendar.reschedule_event(expected, pending.target.interval)
+                except CalendarWriteRejected:
+                    self._replace_booking(state, booking)
+                    return "rejected"
+                except CalendarError:
+                    pass
+                except Exception:
+                    logger.warning("reschedule outcome=pending reason=unexpected_calendar_error")
+
+            try:
+                event = self._calendar.get_event(
+                    dentist_id=original.dentist_id, operation_id=booking.operation_id
+                )
+            except CalendarError:
+                return "pending"
+            except Exception:
+                logger.warning("reschedule outcome=pending reason=unexpected_calendar_read_error")
+                return "pending"
+            if event != expected.model_copy(update={"interval": pending.target.interval}):
+                return "pending"
+            self._replace_booking(
+                state,
+                booking.model_copy(
+                    update={
+                        "proposal": BookingProposal(
+                            proposal_id=pending.proposal_id, slot=pending.target
+                        ),
+                        "pending_reschedule": None,
+                    }
+                ),
+            )
+            return "moved"
+
     def _save_cancellation(
         self,
         state: ConversationState,
@@ -317,14 +443,18 @@ class BookingService:
         updated = booking.model_copy(update={"cancellation_status": status})
         with self._registry_lock:
             self._cancellations[booking.operation_id] = status
+        self._replace_booking(state, updated)
+
+    def _replace_booking(self, state: ConversationState, updated: BookingOperation) -> None:
+        operation_id = updated.operation_id
         if (
             state.booking_operation is not None
-            and state.booking_operation.operation_id == booking.operation_id
+            and state.booking_operation.operation_id == operation_id
         ):
             self._save(state, updated)
         else:
             state.completed_bookings = [
-                updated if item.operation_id == booking.operation_id else item
+                updated if item.operation_id == operation_id else item
                 for item in state.completed_bookings
             ]
 
@@ -352,3 +482,15 @@ class BookingService:
             self._operations[operation.proposal.proposal_id] = operation
             state.booking_operation = operation
         return BookingExecutionResult(operation.status, operation)
+
+
+def _booking_event(booking: BookingOperation) -> CalendarEvent:
+    slot = booking.proposal.slot
+    return CalendarEvent(
+        event_id=booking.event_id,
+        operation_id=booking.operation_id,
+        dentist_id=slot.dentist_id,
+        service_id=slot.service_id,
+        interval=slot.interval,
+        status="active",
+    )

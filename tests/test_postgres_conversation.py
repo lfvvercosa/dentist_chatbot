@@ -4,7 +4,8 @@ import logging
 import os
 from contextlib import contextmanager
 from functools import partial
-from uuid import uuid4
+from hashlib import sha256
+from uuid import UUID, uuid4
 
 import psycopg
 import pytest
@@ -29,12 +30,12 @@ from app.schemas.appointment import (
     TimePreference,
     TimePreferenceUpdate,
 )
-from app.schemas.booking import BookingOperation, CancellationUpdate
+from app.schemas.booking import BookingOperation, CancellationUpdate, RescheduleUpdate
 from app.schemas.calendar import TimeInterval
 from app.schemas.conversation import ConversationState
 from app.services.booking.service import BookingService
 from app.services.booking.turn import BookingTurnService
-from app.services.calendars.calendar import MockCalendarService
+from app.services.calendars.calendar import CalendarError, CalendarWriteUnknown, MockCalendarService
 from app.services.conversation import ConversationService
 
 
@@ -343,3 +344,180 @@ def test_startup_migrates_embedded_bookings_and_links_shared_records(postgres_ur
         assert state.completed_bookings == [
             booking.model_copy(update={"cancellation_status": "cancelled"})
         ]
+
+
+@pytest.mark.parametrize("interruption", ["none", "unreadable", "crash"])
+def test_moves_only_owned_booking_and_recovers_the_same_event_after_restart(
+    postgres_url, fake_llm, monkeypatch, fixed_clock, clinic_config, interruption
+):
+    calendar = MockCalendarService({dentist.id: [] for dentist in clinic_config.dentists})
+    monkeypatch.setattr(main, "MockCalendarService", lambda _: calendar)
+    monkeypatch.setattr(
+        main, "ConversationService", partial(ConversationService, clock=fixed_clock)
+    )
+    monkeypatch.setattr(main, "BookingService", partial(BookingService, clock=fixed_clock))
+    fake_llm.language = "en"
+    store = PostgresConversationStore(postgres_url)
+    writes = []
+    move = calendar.reschedule_event
+    read = calendar.get_event
+    unreadable = False
+
+    def get_event(**kwargs):
+        nonlocal unreadable
+        if unreadable:
+            unreadable = False
+            raise CalendarError("simulated lost read-back")
+        return read(**kwargs)
+
+    def record_move(expected, target):
+        nonlocal unreadable
+        row = store.patient_appointments(patient_id)[0]
+        assert row.proposal == original.proposal
+        assert row.pending_reschedule.target.interval == target
+        assert row.event_id == expected.event_id
+        writes.append(target)
+        move(expected, target)
+        if interruption == "unreadable":
+            unreadable = True
+            raise CalendarWriteUnknown("simulated lost write reply")
+
+    monkeypatch.setattr(calendar, "reschedule_event", record_move)
+    monkeypatch.setattr(calendar, "get_event", get_event)
+
+    def key(conversation):
+        digest = sha256(f"{patient_id.hex}:{conversation}".encode()).hexdigest()
+        return f"patient:{digest}"
+
+    def request(start):
+        return RescheduleUpdate(
+            action="request", booking_reference=original.reference, day="2026-11-19", start=start
+        )
+
+    def proposal_id(conversation):
+        with store.turn(key(conversation), patient_id=patient_id) as (state, _):
+            return state.reschedule_proposal.proposal_id
+
+    with TestClient(main.app, client=("127.0.0.1", 53000), raise_server_exceptions=False) as client:
+        owner = client.post("/demo-patients", json={"display_name": "Demo Owner"}).json()
+        other = client.post("/demo-patients", json={"display_name": "Another Demo"}).json()
+        patient_id = UUID(owner["patient_id"])
+        session = {"X-Patient-Session": owner["session_token"]}
+        slot = AppointmentSlot(
+            dentist_id="ana",
+            service_id="cleaning",
+            interval=TimeInterval(
+                start="2026-11-19T10:00:00-03:00", end="2026-11-19T10:45:00-03:00"
+            ),
+        )
+        operation_id = uuid4()
+        event = calendar.create_event(operation_id=operation_id, slot=slot)
+        original = BookingOperation(
+            operation_id=operation_id,
+            status="verified",
+            event_id=event.event_id,
+            proposal=BookingProposal(slot=slot),
+        )
+        with store.turn(key("original"), patient_id=patient_id) as (state, save):
+            state.stage = "booked"
+            state.booking_operation = original
+            save()
+
+        fake_llm.reschedule_update = request("14:00:00")
+        assert "Open your demo patient profile" in send(client, "guest", "Move it")
+        client.headers.update({"X-Patient-Session": other["session_token"]})
+        assert "couldn't find" in send(client, "other", "Move that demo reference")
+        client.headers.update(session)
+        fake_llm.reschedule_update = None
+        fake_llm.cancellation_update = CancellationUpdate(
+            action="request", reference_id=operation_id
+        )
+        assert "Do you confirm cancelling" in send(client, "original", "Cancel my booking")
+        with store.turn(key("original"), patient_id=patient_id) as (state, _):
+            old_cancellation = state.cancellation_proposal.proposal_id
+        fake_llm.cancellation_update = None
+
+        fake_llm.reschedule_update = request("14:00:00")
+        reply = send(client, "move", "Move my booking to 14:00")
+        assert "Do you confirm moving" in reply and original.reference in reply
+        assert "10:00:00-03:00" in reply and "14:00:00-03:00" in reply and not writes
+        first = proposal_id("move")
+        blocked = calendar.create_event(
+            operation_id=uuid4(),
+            slot=slot.model_copy(
+                update={
+                    "interval": TimeInterval(
+                        start="2026-11-19T14:00:00-03:00", end="2026-11-19T14:45:00-03:00"
+                    )
+                }
+            ),
+        )
+        fake_llm.reschedule_update = RescheduleUpdate(action="confirm", proposal_id=first)
+        assert "no longer available" in send(client, "move", "Yes, confirm the move")
+        assert not writes
+        calendar.cancel_event(blocked)
+
+        fake_llm.reschedule_update = request("15:00:00")
+        assert "15:00:00-03:00" in send(client, "move", "Try 15:00 instead")
+        approved = proposal_id("move")
+        fake_llm.reschedule_update = RescheduleUpdate(action="confirm", proposal_id=first)
+        assert "confirm the summary" in send(client, "move", "Confirm the old time")
+        assert not writes
+        fake_llm.reschedule_update = RescheduleUpdate(action="confirm", proposal_id=approved)
+        if interruption == "crash":
+            complete = BookingTurnService.complete
+
+            def interrupt(self, *args, **kwargs):
+                complete(self, *args, **kwargs)
+                raise RuntimeError("simulated crash between read-back and final save")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(BookingTurnService, "complete", interrupt)
+                response = client.post(
+                    "/chat", json={"conversation_id": "move", "message": "Confirm"}
+                )
+                assert response.status_code == 500
+        else:
+            reply = send(client, "move", "Confirm the exact new summary")
+            assert ("still being verified" in reply) == (interruption == "unreadable")
+            assert ("Reschedule verified" in reply) == (interruption == "none")
+        assert len(writes) == 1
+        appointments = client.get("/demo-patients/appointments").json()
+        assert appointments[0]["status"] == (
+            "verified" if interruption == "none" else "rescheduling_pending"
+        )
+        assert len(appointments) == 1
+
+    with TestClient(main.app, client=("127.0.0.1", 53000), headers=session) as client:
+        fake_llm.reschedule_update = RescheduleUpdate(
+            action="status", booking_reference=original.reference
+        )
+        reply = send(client, "fresh-chat", "Check the reschedule")
+        assert "15:00:00-03:00" in reply
+        assert ("Reschedule verified" in reply) == (interruption != "none")
+        assert len(writes) == 1
+        row = store.patient_appointments(patient_id)[0]
+        changed = calendar.get_event(dentist_id="ana", operation_id=operation_id)
+        assert changed.event_id == row.event_id == event.event_id
+        assert changed.interval == row.proposal.slot.interval == writes[0]
+        assert row.proposal.proposal_id == approved and row.pending_reschedule is None
+        assert calendar.get_busy_intervals("ana", slot.interval) == []
+        assert calendar.get_busy_intervals("ana", changed.interval) == [changed.interval]
+        fake_llm.reschedule_update = None
+        fake_llm.cancellation_update = CancellationUpdate(
+            action="confirm", reference_id=old_cancellation
+        )
+        assert "request cancellation" in send(client, "original", "Confirm the old cancellation")
+        assert calendar.get_event(dentist_id="ana", operation_id=operation_id) == changed
+
+        fake_llm.cancellation_update = CancellationUpdate(
+            action="request", reference_id=operation_id
+        )
+        assert "15:00:00-03:00" in send(client, "original", "Cancel the updated booking")
+        with store.turn(key("original"), patient_id=patient_id) as (state, _):
+            fake_llm.cancellation_update = CancellationUpdate(
+                action="confirm", reference_id=state.cancellation_proposal.proposal_id
+            )
+        assert "Cancellation verified" in send(client, "original", "Confirm this cancellation")
+        assert calendar.is_event_cancelled(changed)
+        assert store.patient_appointments(patient_id)[0].cancellation_status == "cancelled"

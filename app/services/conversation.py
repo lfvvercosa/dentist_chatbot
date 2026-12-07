@@ -97,6 +97,7 @@ class ConversationService:
                 clinic,
                 self._current_time,
                 visible_calendar_operations=store.visible_calendar_operations if store else None,
+                patient_appointments=store.patient_appointments if store else None,
             )
             if booking is not None
             else None
@@ -166,6 +167,11 @@ class ConversationService:
                 now=now,
                 booking_enabled=self._booking_turn is not None,
                 calendar_mode=self._calendar_mode,
+                rescheduling_enabled=(
+                    turn.patient_id is not None
+                    and self._store is not None
+                    and self._booking_turn is not None
+                ),
             )
             result = self._llm.generate(prompt, [*state.messages, turn.user_message])
         except LLMError as exc:
@@ -266,6 +272,7 @@ def _apply_state(state: ConversationState, proposed: ConversationState) -> None:
     state.selected_slot = proposed.selected_slot
     state.booking_proposal = proposed.booking_proposal
     state.cancellation_proposal = proposed.cancellation_proposal
+    state.reschedule_proposal = proposed.reschedule_proposal
 
 
 def _log_success(

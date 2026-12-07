@@ -23,6 +23,7 @@ def clear_booking(state: ConversationState) -> ConversationState:
             "selected_slot": None,
             "booking_proposal": None,
             "cancellation_proposal": None,
+            "reschedule_proposal": None,
         }
     )
 

@@ -2,7 +2,7 @@
 
 from app.core.clinic_config import ClinicConfig
 from app.llm.client import ResponseLanguage
-from app.schemas.booking import BookingOperation
+from app.schemas.booking import BookingOperation, RescheduleProposal
 from app.services.scheduling.slot_offers import _slot_details
 
 
@@ -11,6 +11,13 @@ def operation_reply(
 ) -> str:
     if operation.cancellation_status != "none":
         return cancellation_result_reply(operation, clinic, language)
+    if operation.pending_reschedule is not None:
+        message = (
+            "O novo horário ainda está em verificação. Peça para consultar o reagendamento"
+            if language == "pt"
+            else "The new time is still being verified. Ask to check the reschedule for"
+        )
+        return f"{message} {operation.reference}."
     details = _slot_details(operation.proposal.slot, clinic)
     if operation.status == "verified":
         heading = (
@@ -44,6 +51,35 @@ def operation_reply(
         )
     label = "Referência" if language == "pt" else "Reference"
     return f"{heading}:\n\n{details}\n\n{label}: {operation.reference}\n\n{footer}"
+
+
+def reschedule_summary_reply(
+    booking: BookingOperation,
+    proposal: RescheduleProposal,
+    clinic: ClinicConfig,
+    language: ResponseLanguage,
+) -> str:
+    question, before, after = (
+        (
+            "Você confirma o reagendamento desta consulta de demonstração?",
+            "Horário atual",
+            "Novo horário",
+        )
+        if language == "pt"
+        else ("Do you confirm moving this demo booking?", "Current time", "New time")
+    )
+    return (
+        f"{question}\n\n{booking.reference}\n\n"
+        f"{before}: {_slot_details(booking.proposal.slot, clinic)}\n\n"
+        f"{after}: {_slot_details(proposal.target, clinic)}"
+    )
+
+
+def reschedule_verified_reply(
+    booking: BookingOperation, clinic: ClinicConfig, language: ResponseLanguage
+) -> str:
+    heading = "Reagendamento verificado." if language == "pt" else "Reschedule verified."
+    return f"{heading}\n\n{_slot_details(booking.proposal.slot, clinic)}\n\n{booking.reference}"
 
 
 def cancellation_summary_reply(
@@ -105,8 +141,13 @@ def recovered_bookings_reply(
             if language == "pt"
             else f"I couldn’t find one active booking matching {missing_reference}."
         )
+    pending = (
+        "reagendamento em verificação" if language == "pt" else "reschedule pending verification"
+    )
     details = "\n".join(
-        f"- {item.reference} — {_slot_details(item.proposal.slot, clinic)}" for item in bookings
+        f"- {item.reference} — "
+        + (pending if item.pending_reschedule else _slot_details(item.proposal.slot, clinic))
+        for item in bookings
     )
     footer = (
         "Para cancelar um agendamento, informe sua referência DEMO."

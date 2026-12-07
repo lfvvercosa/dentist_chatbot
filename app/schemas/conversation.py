@@ -14,7 +14,7 @@ from app.schemas.appointment import (
     DentistPreference,
     TimePreference,
 )
-from app.schemas.booking import BookingOperation, CancellationProposal
+from app.schemas.booking import BookingOperation, CancellationProposal, RescheduleProposal
 
 ConversationStage = Literal[
     "chatting",
@@ -45,6 +45,7 @@ class ConversationState(BaseModel):
     selected_slot: AppointmentSlot | None = None
     booking_proposal: BookingProposal | None = None
     cancellation_proposal: CancellationProposal | None = None
+    reschedule_proposal: RescheduleProposal | None = None
     # Calendar-side-effect bookkeeping survives draft corrections/withdrawal/escalation.
     booking_operation: BookingOperation | None = None
     completed_bookings: list[BookingOperation] = Field(default_factory=list)

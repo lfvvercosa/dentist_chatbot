@@ -28,4 +28,4 @@ class DemoAppointment(BaseModel):
     service_id: str
     starts_at: datetime
     ends_at: datetime
-    status: Literal["verified", "cancellation_pending", "cancelled"]
+    status: Literal["verified", "rescheduling_pending", "cancellation_pending", "cancelled"]

@@ -12,7 +12,7 @@ from app.schemas.appointment import (
     SlotSelectionUpdate,
     TimePreferenceUpdate,
 )
-from app.schemas.booking import CancellationUpdate
+from app.schemas.booking import CancellationUpdate, RescheduleUpdate
 
 
 class AssistantDecision(BaseModel):
@@ -46,6 +46,9 @@ class AssistantDecision(BaseModel):
     )
     cancellation_update: CancellationUpdate | None = Field(
         default=None, description="Cancellation request or response to a saved cancellation summary"
+    )
+    reschedule_update: RescheduleUpdate | None = Field(
+        default=None, description="Request, status check, or response to a saved reschedule summary"
     )
     booking_lookup: bool = Field(
         default=False, description="Explicit request to list existing demo bookings"

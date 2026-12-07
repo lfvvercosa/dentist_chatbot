@@ -102,11 +102,15 @@ def patient_appointments(
             service_id=booking.proposal.slot.service_id,
             starts_at=booking.proposal.slot.interval.start,
             ends_at=booking.proposal.slot.interval.end,
-            status={
-                "none": "verified",
-                "unknown": "cancellation_pending",
-                "cancelled": "cancelled",
-            }[booking.cancellation_status],
+            status=(
+                "rescheduling_pending"
+                if booking.pending_reschedule is not None
+                else {
+                    "none": "verified",
+                    "unknown": "cancellation_pending",
+                    "cancelled": "cancelled",
+                }[booking.cancellation_status]
+            ),
         )
         for booking in bookings
     ]
