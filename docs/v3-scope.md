@@ -156,3 +156,16 @@ If the calendar result is uncertain, **View appointments** shows `rescheduling_p
 last verified time. After reopening the profile, ask “Check the reschedule for DEMO-…”. This reads
 the same event and records a verified move when it finds the exact target. An unresolved move
 blocks further changes to that appointment and needs review if the matching event cannot be found.
+
+### Live Google test result
+
+On December 7, 2026, an automated Streamlit run used a disposable PostgreSQL database,
+scripted Claude decisions, and Ana’s configured Google test calendar. It booked a cleaning
+for December 9 at 08:00 and moved the same event to 12:00. Google showed the original slot free
+and the new slot busy. The test simulated a lost first read after Google accepted the update,
+so Streamlit showed `rescheduling_pending` and PostgreSQL kept the last verified time.
+
+A fresh Streamlit session reopened the profile after a FastAPI process restart. Checking the
+move verified the new time and preserved the booking reference and event ID. The run made one
+create, one update, and one confirmed cancellation. Google showed the replacement slot free
+after cancellation.
