@@ -524,15 +524,26 @@ def test_api_error_is_translated():
     )
     sdk = StubSDK(error=error)
 
-    with pytest.raises(LLMError, match="500"):
+    with pytest.raises(LLMError, match="500") as raised:
         make_client(sdk).generate(system="s", messages=[ChatMessage("user", "Hi")])
+    assert raised.value.reason == "provider_http" and raised.value.provider_status == 500
+    assert "overloaded" not in str(raised.value)
 
 
 def test_connection_error_is_translated():
     sdk = StubSDK(error=anthropic.APIConnectionError(request=_REQUEST))
 
-    with pytest.raises(LLMError, match="Could not reach"):
+    with pytest.raises(LLMError, match="Could not reach") as raised:
         make_client(sdk).generate(system="s", messages=[ChatMessage("user", "Hi")])
+    assert raised.value.reason == "provider_connection"
+
+
+def test_timeout_is_distinct_from_other_connection_failures():
+    sdk = StubSDK(error=anthropic.APITimeoutError(request=_REQUEST))
+
+    with pytest.raises(LLMError, match="timed out") as raised:
+        make_client(sdk).generate(system="s", messages=[ChatMessage("user", "Hi")])
+    assert raised.value.reason == "provider_timeout"
 
 
 @pytest.mark.parametrize("level", ["urgent", "emergency"])

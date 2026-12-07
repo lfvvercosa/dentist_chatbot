@@ -52,6 +52,25 @@ class LLMResult:
 class LLMError(Exception):
     """The LLM could not produce a usable answer (network, API error, refusal...)."""
 
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: Literal[
+            "model_error",
+            "provider_http",
+            "provider_timeout",
+            "provider_connection",
+            "model_refusal",
+            "model_output_limit",
+            "invalid_model_output",
+        ] = "model_error",
+        provider_status: int | None = None,
+    ):
+        super().__init__(message)
+        self.reason = reason
+        self.provider_status = provider_status
+
 
 class LLMClient(ABC):
     """The app's LLM interface. Implementations (Claude, test fakes, another provider) inherit

@@ -41,28 +41,38 @@ class ClaudeClient(LLMClient):
                 fallbacks="default",
             )
         except anthropic.APIStatusError as exc:  # the API answered with an error (4xx/5xx)
-            raise LLMError(f"Claude API error {exc.status_code}: {exc.message}") from exc
-        except anthropic.APIConnectionError as exc:  # never reached the API (network, timeout)
-            raise LLMError(f"Could not reach Claude API: {exc}") from exc
+            raise LLMError(
+                f"Claude API error {exc.status_code}",
+                reason="provider_http",
+                provider_status=exc.status_code,
+            ) from exc
+        except anthropic.APITimeoutError as exc:
+            raise LLMError("Claude API request timed out", reason="provider_timeout") from exc
+        except anthropic.APIConnectionError as exc:
+            raise LLMError("Could not reach Claude API", reason="provider_connection") from exc
 
         # Check why the model stopped BEFORE trusting the content.
         if response.stop_reason == "refusal":
-            raise LLMError("Claude declined to answer")
+            raise LLMError("Claude declined to answer", reason="model_refusal")
         if response.stop_reason == "max_tokens":
-            raise LLMError("Claude's answer was cut off by max_tokens")
+            raise LLMError("Claude's answer was cut off by max_tokens", reason="model_output_limit")
         if response.stop_reason != "end_turn":
-            raise LLMError("Claude returned an incomplete assistant decision")
+            raise LLMError(
+                "Claude returned an incomplete assistant decision", reason="invalid_model_output"
+            )
 
         # content is a list of blocks (thinking, text, ...). Keep only the text.
         text = "".join(block.text for block in response.content if block.type == "text").strip()
         if not text:
-            raise LLMError("Claude returned no text")
+            raise LLMError("Claude returned no text", reason="invalid_model_output")
 
         try:
             decision = AssistantDecision.model_validate_json(text)
         except ValidationError as exc:
             # Validation errors can include the patient's text; never log their details.
-            raise LLMError("Claude returned an invalid assistant decision") from exc
+            raise LLMError(
+                "Claude returned an invalid assistant decision", reason="invalid_model_output"
+            ) from exc
 
         return LLMResult(
             text=decision.reply,
