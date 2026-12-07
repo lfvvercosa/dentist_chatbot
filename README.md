@@ -98,6 +98,8 @@ With a demo profile open, chat can [reschedule an upcoming booking](docs/v3-scop
 to an exact new date and time with the same dentist and service.
 The API terminal shows [local chat diagnostics](docs/v3-scope.md#local-chat-observability) for
 graph routing, calendar outcomes, and failures.
+Run the [V3 workflow evaluation](docs/v3-scope.md#durable-workflow-evaluation) to check
+booking, ownership, rescheduling recovery, and cancellation in English and Portuguese.
 The `/chat` contract stays the same, and `/openapi.json` reports `3.0.0.dev0` for this development
 build. Run `uv sync` to install the updated dependencies.
 

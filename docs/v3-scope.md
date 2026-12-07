@@ -188,3 +188,55 @@ thread. `latency_ms` covers the turn from entry to exit, including any wait for 
 Entries also report model token counts and scheduling stage when available. The turn logger uses
 selected metadata. Patient messages, reply text, raw thread keys, credentials, and provider error
 bodies stay out of these entries. Chat tracing stays local.
+
+## Durable workflow evaluation
+
+Set `TEST_CONVERSATION_DATABASE_URL` to a PostgreSQL test database whose user can create
+schemas. Run the English and Portuguese patient journeys with scripted Claude decisions.
+
+```bash
+uv run --offline --locked python -m scripts.eval_v3_workflow
+```
+
+Each case calls FastAPI with an isolated schema. The runner closes and opens the app lifespan
+twice and keeps one simulated calendar outside those lifespans to model a persistent provider.
+It checks the reply, database record, calendar event, and write counts. The cases cover resuming
+a booking summary, profile isolation, a move with a lost first read-back, verifying the same
+move after restart, and cancelling the appointment at its new time. Each schema is dropped
+when its case finishes.
+
+On December 7, 2026, both scripted cases passed all stages. Each journey used nine chat turns
+and made one create, one move, and one cancellation. The separate live Google smoke test
+above verifies the actual calendar integration.
+
+For an opt-in interpretation run with the Claude model and credentials from `.env`, add
+`--live-model`. This makes paid Claude requests and uses the same simulated calendar and
+PostgreSQL checks. The December 7 evidence covers the scripted mode.
+
+## Roadmap and release status
+
+The [roadmap](../documents/02_FOUR_VERSION_ROADMAP.md#v3--langgraph-durable-state-and-multi-agent-orchestration)
+defines three V3 learning stages. This checklist expands them into nine delivery steps.
+
+1. [x] **Move V2 chat into LangGraph.** Add in-memory checkpoints and verify the same behavior
+   with the V2 test suite and booking demo. [First slice](#first-slice)
+2. [x] **Persist state in PostgreSQL.** Save conversation drafts, appointment records, and
+   reply-language checkpoints. Migrate old records and verify restart recovery. [PostgreSQL](#postgresql-restart-recovery)
+3. [x] **Add demo patient profiles.** Recover a profile by code, look up owned appointments,
+   and verify booking and cancellation across a restart. [Demo profiles](#demo-patient-profiles)
+4. [x] **Split and compare the chat graph.** Give triage, scheduling, and reply recording their
+   own nodes. Check behavior parity and compatibility with saved checkpoints. [Graph design](#interaction-scheduling-and-reply)
+5. [x] **Implement verified rescheduling.** Bind confirmation to the exact old and new slots,
+   then move and verify the same calendar event. [Rescheduling](#reschedule-a-demo-appointment)
+6. [x] **Run the live Google Calendar smoke test.** Reopen the profile after restart, verify
+   the moved event, and cancel the test booking. [Live result](#live-google-test-result)
+7. [x] **Add local diagnostics.** Log graph routes, booking outcomes, and safe failure categories.
+   [Observability](#local-chat-observability)
+8. [x] **Evaluate the full workflow and verify a fresh install.** The English and Portuguese
+   cases and all 773 tests passed in a fresh Git clone with locked dependencies and PostgreSQL.
+   Ruff checks passed. [Workflow evaluation](#durable-workflow-evaluation)
+9. [ ] **Release V3.** The current version is `3.0.0.dev0`.
+   1. Commit the evaluation and documentation, then set the package and API version to `3.0.0`
+      and update the lockfile and release notes.
+   2. Rerun the PostgreSQL test suite, workflow evaluation, and Ruff checks on the release code.
+   3. Commit and tag `v3.0`, then verify that a fresh checkout of the tag installs and runs.
