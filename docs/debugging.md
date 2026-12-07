@@ -34,7 +34,7 @@ the same conversation wait until the current turn completes.
 
 | Statement | What is available when paused there |
 |---|---|
-| `now = self._current_time()` in `_interpret_and_triage` | `turn.user_message`, `turn.conversation_id`, and loaded `state`, including prior history |
+| `now = self._current_time()` in `_interpret_and_triage` | `turn.user_message`, the loaded `state` including prior history, and the log's `turn.log.request_id` |
 | `outcome = self._workflow.process(state, result, graph_state["now"])` in `_handle_scheduling` | The validated model reply and structured proposals in `result`, before Python applies scheduling decisions |
 | `return {"reply": outcome.reply, "language": result.language}` in `_record_reply` | Final `outcome.reply`, accepted state, and the saved user and assistant messages |
 
@@ -124,14 +124,14 @@ and [compound launch configurations](https://code.visualstudio.com/docs/debugtes
 ## If Streamlit shows HTTP 503
 
 The failed request has finished. Variables appear again when a later request pauses at a
-breakpoint; exception locals from the completed turn are no longer available. Select the API
-terminal (the launch command contains `uvicorn`, port 8001), rather than the Streamlit terminal,
-and find the warning containing `outcome=error`. It records the underlying LLM error. The public
-503 alone does not identify the provider's original status.
+breakpoint. Select the API terminal (the launch command contains `uvicorn`, port 8001) and find
+the `chat` warning containing `outcome=error`. The `nodes` and `reason` fields show where and why
+the turn failed. For a model-provider HTTP failure, `provider_status` gives the original status.
+[Local chat observability](v3-scope.md#local-chat-observability)
 
 To inspect a future provider HTTP failure, place a breakpoint on `raise LLMError(...)` inside
 the `except anthropic.APIStatusError as exc` branch in app/llm/claude.py. While paused there,
-evaluate `exc.status_code` and `exc.message` in Debug Console.
+evaluate `exc.status_code` in Debug Console.
 
 A live request exposed a 400 saying the integer schema's `minimum` property was unsupported.
 The Claude adapter now uses `anthropic.transform_schema(AssistantDecision)` for the outgoing

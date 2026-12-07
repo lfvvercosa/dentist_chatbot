@@ -203,6 +203,13 @@ def test_interrupted_calendar_write_reuses_saved_operation(
         with monkeypatch.context() as patch:
             patch.setattr(PostgresConversationStore, "turn", turn_with_failed_save)
             assert client.post("/chat", json=confirmation).status_code == 503
+        failures = [
+            message for message in caplog.messages if "reason=conversation_storage" in message
+        ]
+        [line] = failures
+        assert "outcome=error" in line
+        assert "nodes=interpret_and_triage,handle_scheduling" in line
+        assert "storage=postgres" in line and "booking_action=execute" in line
         assert writes == []
 
         with monkeypatch.context() as patch:
@@ -348,8 +355,9 @@ def test_startup_migrates_embedded_bookings_and_links_shared_records(postgres_ur
 
 @pytest.mark.parametrize("interruption", ["none", "unreadable", "crash"])
 def test_moves_only_owned_booking_and_recovers_the_same_event_after_restart(
-    postgres_url, fake_llm, monkeypatch, fixed_clock, clinic_config, interruption
+    postgres_url, fake_llm, monkeypatch, fixed_clock, clinic_config, interruption, caplog
 ):
+    caplog.set_level(logging.INFO, logger="app.services.conversation")
     calendar = MockCalendarService({dentist.id: [] for dentist in clinic_config.dentists})
     monkeypatch.setattr(main, "MockCalendarService", lambda _: calendar)
     monkeypatch.setattr(
@@ -481,6 +489,8 @@ def test_moves_only_owned_booking_and_recovers_the_same_event_after_restart(
             reply = send(client, "move", "Confirm the exact new summary")
             assert ("still being verified" in reply) == (interruption == "unreadable")
             assert ("Reschedule verified" in reply) == (interruption == "none")
+            expected = "pending" if interruption == "unreadable" else "moved"
+            assert f"booking_outcome=reschedule_{expected} reschedule_action=confirm" in caplog.text
         assert len(writes) == 1
         appointments = client.get("/demo-patients/appointments").json()
         assert appointments[0]["status"] == (
@@ -495,6 +505,8 @@ def test_moves_only_owned_booking_and_recovers_the_same_event_after_restart(
         reply = send(client, "fresh-chat", "Check the reschedule")
         assert "15:00:00-03:00" in reply
         assert ("Reschedule verified" in reply) == (interruption != "none")
+        if interruption != "none":
+            assert "booking_outcome=reschedule_moved reschedule_action=status" in caplog.text
         assert len(writes) == 1
         row = store.patient_appointments(patient_id)[0]
         changed = calendar.get_event(dentist_id="ana", operation_id=operation_id)

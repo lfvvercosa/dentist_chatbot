@@ -96,6 +96,8 @@ The Streamlit sidebar can create a [local demo patient profile](docs/v3-scope.md
 and display its verified appointments.
 With a demo profile open, chat can [reschedule an upcoming booking](docs/v3-scope.md#reschedule-a-demo-appointment)
 to an exact new date and time with the same dentist and service.
+The API terminal shows [local chat diagnostics](docs/v3-scope.md#local-chat-observability) for
+graph routing, calendar outcomes, and failures.
 The `/chat` contract stays the same, and `/openapi.json` reports `3.0.0.dev0` for this development
 build. Run `uv sync` to install the updated dependencies.
 

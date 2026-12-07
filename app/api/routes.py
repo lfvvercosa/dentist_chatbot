@@ -1,6 +1,5 @@
 """HTTP layer: validate input, authorize the selected demo mode, and call the service."""
 
-import logging
 from hashlib import sha256
 from typing import Annotated
 
@@ -16,7 +15,6 @@ from app.services.calendars.google_setup import CalendarSetupError
 from app.services.conversation import ConversationService
 
 router = APIRouter()
-logger = logging.getLogger(__name__)
 
 
 def get_conversation_service(request: Request) -> ConversationService:
@@ -63,13 +61,10 @@ def chat(
     except CalendarError as exc:
         raise HTTPException(502, detail=str(exc)) from exc
     except ConversationStorageError as exc:
-        logger.warning("chat outcome=error reason=conversation_storage")
         raise HTTPException(
             status_code=503, detail="Conversation storage is temporarily unavailable. Try again."
         ) from exc
     except LLMError as exc:
-        # Our problem, not the client's: 503 says "try again later". The details are
-        # already logged by the service and are not sent to the client.
         raise HTTPException(
             status_code=503, detail="The assistant is temporarily unavailable. Please try again."
         ) from exc

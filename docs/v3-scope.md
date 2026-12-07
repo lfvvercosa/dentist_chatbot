@@ -169,3 +169,22 @@ A fresh Streamlit session reopened the profile after a FastAPI process restart. 
 move verified the new time and preserved the booking reference and event ID. The run made one
 create, one update, and one confirmed cancellation. Google showed the replacement slot free
 after cancellation.
+
+## Local chat observability
+
+The API terminal emits one `chat` log entry per turn that reaches `ConversationService`. Each
+entry uses `key=value` fields and includes a random `request_id` and a `conversation_ref` derived
+from the backend thread key. Use the conversation reference to follow multiple turns on the same
+thread. `latency_ms` covers the turn from entry to exit, including any wait for the conversation lock.
+
+| Field | What it tells you |
+| --- | --- |
+| `nodes` | The LangGraph nodes actually visited, in order. An escalation goes directly from `interpret_and_triage` to `record_reply`. |
+| `calendar_mode`, `storage` | The active calendar and state store. |
+| `booking_action`, `booking_outcome` | The planned booking action and its recorded result. For reschedules, `reschedule_action` distinguishes a confirmation from a later status check. |
+| `outcome` | `ok` for an accepted reply, `fallback` for a reply with a protected operation’s recorded status, or `error` for a failed turn. An accepted reply can report an unverified move. |
+| `reason`, `provider_status` | A controlled failure category and the HTTP status when the model provider returned one. |
+
+Entries also report model token counts and scheduling stage when available. The turn logger uses
+selected metadata. Patient messages, reply text, raw thread keys, credentials, and provider error
+bodies stay out of these entries. Chat tracing stays local.

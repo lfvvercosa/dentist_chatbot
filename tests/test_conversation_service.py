@@ -1,5 +1,6 @@
 import json
 import logging
+from hashlib import sha256
 
 import pytest
 
@@ -97,14 +98,21 @@ def test_logs_one_line_without_patient_text(service, caplog):
     [record] = caplog.records  # exactly one line per message
     line = record.getMessage()
     assert record.levelno == logging.INFO
-    assert "conversation_id=conv-1 outcome=ok" in line
+    assert f"conversation_ref={sha256(b'conv-1').hexdigest()[:16]} outcome=ok" in line
+    assert "conv-1" not in line
+    assert "nodes=interpret_and_triage,handle_scheduling,record_reply" in line
+    assert "calendar_mode=mock storage=memory" in line
     assert "model=fake-model input_tokens=10 output_tokens=5" in line
     assert "Maria" not in line and "reply 1" not in line
 
 
 def test_logs_failures_without_patient_text(service, fake_llm, caplog):
     caplog.set_level(logging.INFO, logger="app.services.conversation")
-    fake_llm.error = LLMError("Could not reach Claude API: timeout")
+    fake_llm.error = LLMError(
+        f"Provider payload echoed {PATIENT_TEXT}\nprivate-provider-payload",
+        reason="provider_http",
+        provider_status=429,
+    )
 
     with pytest.raises(LLMError):
         service.handle_message("conv-1", PATIENT_TEXT)
@@ -112,8 +120,10 @@ def test_logs_failures_without_patient_text(service, fake_llm, caplog):
     [record] = caplog.records
     line = record.getMessage()
     assert record.levelno == logging.WARNING
-    assert "outcome=error" in line and "timeout" in line
-    assert "Maria" not in line
+    assert "outcome=error" in line
+    assert "nodes=interpret_and_triage calendar_mode=mock" in line
+    assert "reason=provider_http provider_status=429" in line
+    assert "Maria" not in line and "private-provider-payload" not in line
 
 
 @pytest.mark.parametrize("level", ["urgent", "emergency"])
@@ -131,6 +141,7 @@ def test_llm_decision_selects_guidance_and_saves_the_actual_reply(
     assert reply == escalation_service.reply(level, language)
     assert "reply 1" not in reply  # Escalation replaces any free-form model reply.
     assert f"escalation={level}" in caplog.records[0].getMessage()
+    assert "nodes=interpret_and_triage,record_reply" in caplog.records[0].getMessage()
     assert PATIENT_TEXT not in caplog.text
 
     fake_llm.escalation = "none"
@@ -264,6 +275,8 @@ def test_unknown_service_id_rejects_the_turn_without_changing_state_or_logging_t
     assert state.stage == "collecting_preferences"
     assert state.messages == previous_messages
     assert "private_unknown" not in caplog.text
+    assert "nodes=interpret_and_triage,handle_scheduling calendar_mode=mock" in caplog.text
+    assert "reason=invalid_proposal" in caplog.text
 
 
 @pytest.mark.parametrize("level", ["urgent", "emergency"])

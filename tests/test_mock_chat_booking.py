@@ -497,7 +497,9 @@ def test_new_request_is_bound_to_verified_operation_and_validated_before_archivi
     assert len(r.calendar.creates) == 1
 
 
-def test_later_model_failure_returns_recorded_result_without_accepting_failed_turn(runtime_factory):
+def test_later_model_failure_returns_recorded_result_without_accepting_failed_turn(
+    runtime_factory, caplog
+):
     r = runtime_factory()
     state = pending(r)
     r.conversation.handle_message("one", "confirm")
@@ -508,6 +510,13 @@ def test_later_model_failure_returns_recorded_result_without_accepting_failed_tu
     reply = r.conversation.handle_message("one", "uninterpretable retry")
     assert "could not interpret" in reply and "confirmed and verified" in reply
     assert state == before and len(r.calendar.creates) == 1
+    [line] = [
+        record.message for record in caplog.records if record.name == "app.services.conversation"
+    ]
+    assert "outcome=fallback" in line and "reason=model_error" in line
+    assert "nodes=interpret_and_triage calendar_mode=mock" in line
+    assert "booking_action=none booking_outcome=not_attempted" in line
+    assert "uninterpretable retry" not in line and state.booking_operation.reference not in line
     for conversation_id, language in [("one", "en"), ("two", "pt")]:
         snapshot = r.conversation._graph.get_state({"configurable": {"thread_id": conversation_id}})
         assert snapshot.values == {"language": language}

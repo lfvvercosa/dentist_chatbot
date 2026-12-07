@@ -159,7 +159,7 @@ class BookingTurnService:
                 if language == "pt"
                 else "I couldn’t read the demo bookings. Please try again."
             )
-            return replace(outcome, reply=reply)
+            return replace(outcome, reply=reply, booking_outcome="lookup_read_error")
         draft = state.model_copy(update={"cancellation_proposal": None})
         reference = outcome.lookup_reference
         if reference is not None:
@@ -172,11 +172,11 @@ class BookingTurnService:
                         return self._complete_cancellation(
                             state, language, requested, save_before_write=save_before_write
                         )
-                    return requested
+                    return replace(requested, booking_outcome="lookup_completed")
         reply = recovered_bookings_reply(
             bookings, self._clinic, language, missing_reference=reference
         )
-        return replace(outcome, next_state=draft, reply=reply)
+        return replace(outcome, next_state=draft, reply=reply, booking_outcome="lookup_completed")
 
     def _complete_reschedule(
         self,
@@ -188,8 +188,10 @@ class BookingTurnService:
     ) -> TurnOutcome:
         language = result.language
 
-        def reply(pt: str, en: str) -> TurnOutcome:
-            return replace(outcome, reply=pt if language == "pt" else en)
+        def reply(pt: str, en: str, *, booking_outcome: str = "not_attempted") -> TurnOutcome:
+            return replace(
+                outcome, reply=pt if language == "pt" else en, booking_outcome=booking_outcome
+            )
 
         if patient_id is None or save_before_write is None or self._patient_appointments is None:
             return reply(
@@ -296,6 +298,7 @@ class BookingTurnService:
                     return reply(
                         "Não consegui consultar a agenda. Tente pedir um novo horário.",
                         "I couldn't check the calendar. Try requesting a new time.",
+                        booking_outcome="reschedule_read_error",
                     )
                 except SlotSearchError:
                     target = None
@@ -303,6 +306,7 @@ class BookingTurnService:
                     return reply(
                         "Esse horário não está disponível para reagendamento.",
                         "That time is unavailable for rescheduling.",
+                        booking_outcome="reschedule_unavailable",
                     )
                 if state.verified_booking(booking.operation_id) is None:
                     state.completed_bookings = [*state.completed_bookings, booking]
@@ -317,6 +321,7 @@ class BookingTurnService:
                         update={"reschedule_proposal": proposal, "cancellation_proposal": None}
                     ),
                     reply=reschedule_summary_reply(booking, proposal, self._clinic, language),
+                    booking_outcome="reschedule_proposed",
                 )
             if state.verified_booking(booking.operation_id) is None:
                 state.completed_bookings = [*state.completed_bookings, booking]
