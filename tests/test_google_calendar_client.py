@@ -36,11 +36,13 @@ SLOT = AppointmentSlot(
 class FakeGoogle:
     def __init__(self):
         self.inserts = []
+        self.patches = []
         self.event = None
         self.primary = False
         self.calendar_status = 200
         self.event_status = 200
         self.insert_status = 200
+        self.patch_status = 200
         self.lose_insert_reply = False
         self.lose_readback_once = False
 
@@ -73,6 +75,15 @@ class FakeGoogle:
             if self.lose_insert_reply:
                 raise httpx2.ReadTimeout("simulated lost response")
             return httpx2.Response(self.insert_status, json=payload)
+        if request.method == "PATCH":
+            assert path == f"{events}/{self.event['id']}"
+            assert request.headers["If-Match"] == self.event["etag"]
+            assert dict(request.url.params) == {"sendUpdates": "none"}
+            patch = json.loads(request.content)
+            self.patches.append(patch)
+            if self.patch_status == 200:
+                self.event = self.event | patch | {"etag": '"new-version"'}
+            return httpx2.Response(self.patch_status, json=self.event)
         assert path.startswith(f"{events}/bigsmile") and request.method == "GET"
         if self.event_status != 200:
             return httpx2.Response(self.event_status)
@@ -171,3 +182,41 @@ def test_rejection_and_uncertain_failure_have_distinct_outcomes(calendar, status
         with pytest.raises(CalendarWriteUnknown):
             adapter.create_event(operation_id=operation_id, slot=SLOT)
     assert len(google.inserts) == 1
+
+
+@pytest.mark.parametrize(
+    "status, error", [(200, None), (412, CalendarWriteRejected), (503, CalendarWriteUnknown)]
+)
+def test_reschedule_patches_only_times_on_the_same_google_event(calendar, status, error):
+    adapter, google = calendar
+    operation_id = uuid4()
+    event = adapter.create_event(operation_id=operation_id, slot=SLOT)
+    google.event["etag"] = '"initial-version"'
+    google.patch_status = status
+    target = TimeInterval(start="2026-12-01T15:00:00-03:00", end="2026-12-01T15:45:00-03:00")
+
+    if error is None:
+        adapter.reschedule_event(event, target)
+    else:
+        with pytest.raises(error):
+            adapter.reschedule_event(event, target)
+
+    assert google.patches == [
+        {
+            "start": {"dateTime": target.start.isoformat()},
+            "end": {"dateTime": target.end.isoformat()},
+        }
+    ]
+    read_back = adapter.get_event(dentist_id="ana", operation_id=operation_id)
+    assert read_back == (event.model_copy(update={"interval": target}) if error is None else event)
+    assert len(google.inserts) == 1
+
+
+def test_reschedule_rejects_a_mismatched_google_event_before_patching(calendar):
+    adapter, google = calendar
+    event = adapter.create_event(operation_id=uuid4(), slot=SLOT)
+    google.event["etag"] = '"initial-version"'
+    google.event["attendees"] = [{"email": "guest@example.test"}]
+    with pytest.raises(CalendarWriteRejected):
+        adapter.reschedule_event(event, event.interval)
+    assert google.patches == []

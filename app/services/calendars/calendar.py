@@ -72,6 +72,10 @@ class CalendarService(ABC):
         current = self.get_event(dentist_id=expected.dentist_id, operation_id=expected.operation_id)
         return current is None or current == expected.model_copy(update={"status": "cancelled"})
 
+    def reschedule_event(self, expected: CalendarEvent, target: TimeInterval) -> None:
+        """Move an exact active event within its calendar, keeping its identity."""
+        raise CalendarWriteRejected("This calendar does not support moving demo bookings.")
+
     def list_demo_events(self) -> list[CalendarEvent]:
         """Read active, app-created bookings from the configured test calendars."""
         raise CalendarError("This calendar does not support recovering demo bookings.")
@@ -184,3 +188,16 @@ class MockCalendarService(CalendarService):
                 "Calendar event no longer matches the approved cancellation."
             )
         self._events[expected.operation_id] = cancelled
+
+    def reschedule_event(self, expected: CalendarEvent, target: TimeInterval) -> None:
+        try:
+            current = self.get_event(
+                dentist_id=expected.dentist_id, operation_id=expected.operation_id
+            )
+        except CalendarError as exc:
+            raise CalendarWriteRejected(
+                "Calendar event could not be checked before moving"
+            ) from exc
+        if current != expected or expected.status != "active":
+            raise CalendarWriteRejected("Calendar event no longer matches the approved move")
+        self._events[expected.operation_id] = expected.model_copy(update={"interval": target})

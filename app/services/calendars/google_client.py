@@ -250,37 +250,30 @@ class GoogleCalendarService(CalendarService):
         except (httpx2.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise CalendarError("Google Calendar event could not be read.") from exc
 
-    def _cancellation_calendar(self, expected: CalendarEvent) -> str:
+    def _event_calendar(self, expected: CalendarEvent) -> str:
         if expected.event_id != f"bigsmile{expected.operation_id.hex}":
             raise CalendarError("The event does not have the expected Google booking reference.")
         return self._calendar_id(expected.dentist_id)
 
     def is_event_cancelled(self, expected: CalendarEvent) -> bool:
-        calendar_id = self._cancellation_calendar(expected)
+        calendar_id = self._event_calendar(expected)
         payload = self._read_event_payload(calendar_id, expected.event_id)
         return payload is None or payload["status"] == "cancelled"
 
     def cancel_event(self, expected: CalendarEvent) -> None:
         try:
-            calendar_id = self._cancellation_calendar(expected)
+            calendar_id = self._event_calendar(expected)
             self._require_owned_secondary_calendar(calendar_id)
             payload = self._read_event_payload(calendar_id, expected.event_id)
             if payload is None or payload["status"] == "cancelled":
                 return
             event = _GoogleEvent.model_validate(payload)
-            matches = event.to_calendar_event(expected.event_id) == expected
+            matches = _matches_editable_event(event, expected)
         except (CalendarError, ValueError, KeyError) as exc:
             raise CalendarWriteRejected(
                 "Google could not check the event before cancelling."
             ) from exc
-        if (
-            not matches
-            or not event.etag
-            or event.attendees
-            or event.attendeesOmitted
-            or event.recurrence
-            or event.recurringEventId
-        ):
+        if not matches:
             raise CalendarWriteRejected("Google event no longer matches the approved cancellation.")
 
         try:
@@ -299,6 +292,39 @@ class GoogleCalendarService(CalendarService):
             raise
         except (httpx2.HTTPError, CalendarError) as exc:
             raise CalendarWriteUnknown("Google Calendar cancellation is unverified.") from exc
+
+    def reschedule_event(self, expected: CalendarEvent, target: TimeInterval) -> None:
+        try:
+            calendar_id = self._event_calendar(expected)
+            self._require_owned_secondary_calendar(calendar_id)
+            payload = self._read_event_payload(calendar_id, expected.event_id)
+            event = _GoogleEvent.model_validate(payload)
+            matches = _matches_editable_event(event, expected)
+        except (CalendarError, ValueError, KeyError) as exc:
+            raise CalendarWriteRejected(
+                "Google could not check the event before moving it."
+            ) from exc
+        if not matches:
+            raise CalendarWriteRejected("Google event no longer matches the approved move.")
+
+        try:
+            response = self._request(
+                "PATCH",
+                _event_path(calendar_id, expected.event_id),
+                params={"sendUpdates": "none"},
+                if_match=event.etag,
+                json={
+                    "start": {"dateTime": target.start.isoformat()},
+                    "end": {"dateTime": target.end.isoformat()},
+                },
+            )
+            if response.status_code in _DEFINITE_REJECTIONS or response.status_code == 412:
+                raise CalendarWriteRejected("Google Calendar rejected the move.")
+            response.raise_for_status()
+        except CalendarWriteRejected:
+            raise
+        except (httpx2.HTTPError, CalendarError) as exc:
+            raise CalendarWriteUnknown("Google Calendar move is unverified.") from exc
 
     def create_event(self, *, operation_id: UUID, slot: AppointmentSlot) -> CalendarEvent:
         try:
@@ -376,6 +402,18 @@ def _matches_slot(event: CalendarEvent, operation_id: UUID, slot: AppointmentSlo
         and event.dentist_id == slot.dentist_id
         and event.service_id == slot.service_id
         and event.interval == slot.interval
+    )
+
+
+def _matches_editable_event(event: _GoogleEvent, expected: CalendarEvent) -> bool:
+    return (
+        expected.status == "active"
+        and event.to_calendar_event(expected.event_id) == expected
+        and bool(event.etag)
+        and not event.attendees
+        and not event.attendeesOmitted
+        and not event.recurrence
+        and not event.recurringEventId
     )
 
 
